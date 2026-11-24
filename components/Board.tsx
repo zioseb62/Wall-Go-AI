@@ -1,9 +1,30 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Point, Player, TurnPhase, PlayerId, Wall, BoardTheme, GameMode } from '../types';
+import { Point, Player, TurnPhase, PlayerId, Wall, BoardTheme, GameMode, WallGoVersion } from '../types';
 import { GRID_SIZE, PLAYER_COLORS } from '../constants';
-import { getReachableCells, getWallBetween, getWallOptions, getNeighbors, isValidCell, getAbalonePossibleMoves, getPenteThreatLines } from '../utils/gameLogic';
+import { getReachableCells, getWallGoV2BreakableMoves, getWallBetween, getWallOptions, getNeighbors, isValidCell, getAbalonePossibleMoves, getPenteThreatLines } from '../utils/gameLogic';
+
+// Monotone chain 2D convex hull used to compute exact directional cast shadow polygons for 3D square prism towers
+const computeConvexHull2D = (pts: { x: number; y: number }[]): { x: number; y: number }[] => {
+  const sorted = [...pts].sort((a, b) => (a.x === b.x ? a.y - b.y : a.x - b.x));
+  const cross = (o: { x: number; y: number }, a: { x: number; y: number }, b: { x: number; y: number }) =>
+    (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower: { x: number; y: number }[] = [];
+  for (const p of sorted) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  const upper: { x: number; y: number }[] = [];
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const p = sorted[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+};
 
 interface PieceProps {
   player: Player;
@@ -44,6 +65,7 @@ interface PieceProps {
   rollAngleDeg?: number;
   moveAngleBoardDeg?: number;
   isRolling3D?: boolean;
+  wallGoVersion?: WallGoVersion;
 }
 
 const Piece: React.FC<PieceProps> = ({ 
@@ -51,7 +73,7 @@ const Piece: React.FC<PieceProps> = ({
   onSelectPiece, onMove, turnPhase, hasPossibleMoves, isHex, getPosStyle, pieceWidthPerc, boardRatio, canStay,
   gameMode, onPointerEnterPiece, onPointerDownPiece, onSelectOpponentPiece, isWinningPiece, isThreatPiece, isShobuActiveValid, onRevertMove, badukStoneColor = "classic", startingPlayerIndex = 0,
   isDeadBadukStone, onToggleDeadStone, isOpponentLastMove, isWallGo3D = false, boardTiltX = 0, boardRotateZ = 0, wasBoardDraggedRef,
-  animatedPosStyle, rollAngleDeg = 0, moveAngleBoardDeg = 0, isRolling3D = false
+  animatedPosStyle, rollAngleDeg = 0, moveAngleBoardDeg = 0, isRolling3D = false, wallGoVersion
 }) => {
   const prevPosRef = useRef<Point>(pos);
   const [isMoving, setIsMoving] = useState(false);
@@ -87,13 +109,50 @@ const Piece: React.FC<PieceProps> = ({
   // Direction of rolling in the counter-rotated Piece screen coordinate system
   const rollDirScreenDeg = moveAngleBoardDeg + boardRotateZ;
 
+  const isV2Piece = gameMode === 'dominio' && wallGoVersion === 'v2' && !isHex;
+  const isV2Square = isV2Piece && pos.pieceType === 'square';
+  const isV2Tower3D = isV2Piece && isWallGo3D;
+  const isV2Tower2D = isV2Piece && !isWallGo3D;
+  const pieceRadius = isV2Square ? '11%' : '50%';
+  const shapeRoundedClass = isV2Square ? 'rounded-[11%]' : 'rounded-full';
+  const towerHeightPx = isV2Tower3D ? Math.round(30 * Math.min(1, Math.max(0.68, boardTiltX / 34))) : 0;
+  const towerBaseZPx = isSelected ? 7.5 : 3;
+  // Synchronize directional tower face lighting with the board cast shadow angle (-13° - boardRotateZ)
+  const towerLightGradDeg = (-13 - boardRotateZ + 90).toFixed(1);
+  const effectiveWidthPerc = isV2Piece ? pieceWidthPerc * (isWallGo3D ? 0.84 : 0.88) : pieceWidthPerc;
+
+  const handlePieceClick = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (wasBoardDraggedRef?.current) return;
+    if (onToggleDeadStone) {
+      onToggleDeadStone();
+      return;
+    }
+    if (gameMode === 'abalone') return;
+    if (isInvalidShobu) {
+      onInvalidShobuClick?.();
+      return;
+    }
+    if (isClickable && !isLockedByRule) {
+      if (turnPhase === 'walling' && (gameMode === 'dominio' || gameMode === 'amazons')) {
+        onRevertMove?.();
+        return;
+      }
+      if (isSelected) {
+        if (canStay) onMove(pos);
+      } else {
+        onSelectPiece(idx);
+      }
+    }
+  };
+
   return (
     <div
       className={`
         absolute flex items-center justify-center touch-none select-none pointer-events-none
         ${isWallGo3D ? '' : '-translate-x-1/2 -translate-y-1/2 transition-all duration-300 cubic-bezier(0.34, 1.56, 0.64, 1)'}
         ${pos.isNewAi ? 'animate-penteGrow' : ''}
-        ${isWinningPiece ? `${isWallGo3D ? '' : 'scale-125'} z-[60] ring-4 ring-yellow-400 ${gameMode !== 'baduk' ? 'animate-pulse' : ''}` : (isThreatPiece ? `z-[55] ring-4 ring-orange-500 ${gameMode !== 'baduk' ? 'animate-threatPulse' : ''}` : (isSelected ? (gameMode === 'abalone' ? 'z-50' : `${isWallGo3D ? '' : 'scale-125'} z-50 ring-4 ring-white/40`) : (isOpponentLastMove ? `z-50 ${isWallGo3D ? '' : 'scale-105'}` : `z-40 ${isWallGo3D ? '' : 'scale-100'}`)))}
+        ${isWinningPiece ? `${isWallGo3D ? '' : 'scale-125'} z-[60] ${isV2Tower3D ? '' : 'ring-4 ring-yellow-400'} ${gameMode !== 'baduk' ? 'animate-pulse' : ''}` : (isThreatPiece ? `z-[55] ring-4 ring-orange-500 ${gameMode !== 'baduk' ? 'animate-threatPulse' : ''}` : (isSelected ? (gameMode === 'abalone' ? 'z-50' : `${isWallGo3D ? '' : 'scale-115'} z-50 ${isV2Tower3D ? '' : 'ring-4 ring-white/40'}`) : (isOpponentLastMove ? `z-50 ${isWallGo3D ? '' : 'scale-105'}` : `z-40 ${isWallGo3D ? '' : 'scale-100'}`)))}
         ${isShobuActiveValid && !isSelected ? `ring-2 ring-emerald-400 ${gameMode !== 'baduk' ? 'animate-pulse' : ''}` : ''}
         ${isDeadBadukStone ? `opacity-35 grayscale saturate-0 ${isWallGo3D ? '' : 'scale-95'}` : (isActuallyLocked && !isSelected && !isWinningPiece && !isThreatPiece ? 'opacity-40 grayscale saturate-[0.2]' : 'opacity-100')}
         ${isMoving && !isWallGo3D ? 'brightness-150' : ''} 
@@ -102,30 +161,113 @@ const Piece: React.FC<PieceProps> = ({
       `}
       style={{
         ...(animatedPosStyle || getPosStyle(pos)),
-        width: `${pieceWidthPerc}%`,
-        height: `${pieceWidthPerc * boardRatio}%`, 
-        borderRadius: '50%',
-        transform: isWallGo3D
-          ? `translate(-50%, -50%) translateZ(9px) rotateZ(${-boardRotateZ}deg) translateY(-${sphereLiftPct.toFixed(1)}%) scale(${pieceScale.toFixed(3)}, ${(pieceScale * invCosTilt).toFixed(3)})`
-          : undefined,
-        backgroundImage: isWallGo3D
-          ? `radial-gradient(circle at 30% 36%, ${derivedColor} 0%, ${derivedColor} 42%, color-mix(in srgb, ${derivedColor} 58%, #000000) 74%, color-mix(in srgb, ${derivedColor} 24%, #000000) 93%, color-mix(in srgb, ${derivedColor} 36%, #000000) 100%)`
-          : `radial-gradient(circle at 35% 35%, rgba(255,255,255,0.9) 0%, rgba(255,255,255,0.2) 20%, transparent 50%), radial-gradient(circle at 50% 50%, ${derivedColor} 0%, ${derivedColor} 70%, rgba(0,0,0,0.4) 100%)`,
-        backgroundColor: derivedColor,
-        boxShadow: isWinningPiece
-          ? `0 0 50px ${derivedColor}, 0 0 20px yellow, inset -2px -2px 8px rgba(0,0,0,0.5)`
-          : isThreatPiece
-            ? `0 0 40px ${derivedColor}, 0 0 15px orange, inset -2px -2px 8px rgba(0,0,0,0.5)`
-            : isSelected
-              ? `0 0 35px ${derivedColor}, 0 0 15px white, inset -4px -4px 10px rgba(0,0,0,0.55)`
-              : isWallGo3D
-                ? `inset -5px -4px 10px rgba(0,0,0,0.55), inset 2px 2px 5px rgba(255,255,255,0.22)`
-                : `0 10px 20px rgba(0,0,0,0.5), 0 0 12px ${derivedColor}44, inset -2px -2px 6px rgba(0,0,0,0.4)`,
-        border: turnPhase === 'setup' && !isWallGo3D ? '2px solid white' : 'none'
+        width: `${effectiveWidthPerc}%`,
+        height: `${effectiveWidthPerc * boardRatio}%`, 
+        borderRadius: pieceRadius,
+        transform: isV2Tower3D
+          ? `translate(-50%, -50%) translateZ(${towerBaseZPx}px) scale(${isSelected ? 1.07 : 1})`
+          : isWallGo3D
+            ? `translate(-50%, -50%) translateZ(9px) rotateZ(${-boardRotateZ}deg) translateY(-${sphereLiftPct.toFixed(1)}%) scale(${pieceScale.toFixed(3)}, ${(pieceScale * invCosTilt).toFixed(3)})`
+            : undefined,
+        transformStyle: isV2Tower3D ? 'preserve-3d' : undefined,
+        backgroundImage: isV2Tower3D
+          ? undefined
+          : isV2Tower2D
+            ? isV2Square
+              ? `linear-gradient(135deg, color-mix(in srgb, ${derivedColor} 58%, #ffffff) 0%, ${derivedColor} 45%, color-mix(in srgb, ${derivedColor} 58%, #000000) 100%)`
+              : `linear-gradient(135deg, color-mix(in srgb, ${derivedColor} 52%, #ffffff) 0%, ${derivedColor} 48%, color-mix(in srgb, ${derivedColor} 56%, #000000) 100%)`
+            : isWallGo3D
+              ? `radial-gradient(circle at 30% 36%, ${derivedColor} 0%, ${derivedColor} 42%, color-mix(in srgb, ${derivedColor} 58%, #000000) 74%, color-mix(in srgb, ${derivedColor} 24%, #000000) 93%, color-mix(in srgb, ${derivedColor} 36%, #000000) 100%)`
+              : `radial-gradient(circle at 35% 35%, rgba(255,255,255,0.9) 0%, rgba(255,255,255,0.2) 20%, transparent 50%), radial-gradient(circle at 50% 50%, ${derivedColor} 0%, ${derivedColor} 70%, rgba(0,0,0,0.4) 100%)`,
+        backgroundColor: isV2Tower3D ? `color-mix(in srgb, ${derivedColor} 34%, #050811)` : derivedColor,
+        boxShadow: isV2Tower3D
+          ? isSelected
+            ? `0 0 20px ${derivedColor}, 0 0 8px rgba(255,255,255,0.85)`
+            : `0 0 8px ${derivedColor}55`
+          : isWinningPiece
+            ? `0 0 50px ${derivedColor}, 0 0 20px yellow, inset -2px -2px 8px rgba(0,0,0,0.5)`
+            : isThreatPiece
+              ? `0 0 40px ${derivedColor}, 0 0 15px orange, inset -2px -2px 8px rgba(0,0,0,0.5)`
+              : isSelected
+                ? `0 0 35px ${derivedColor}, 0 0 15px white, inset -4px -4px 10px rgba(0,0,0,0.55)`
+                : isV2Tower2D
+                  ? `5px 7px 11px rgba(0,0,0,0.70), 0 0 8px ${derivedColor}38, inset 2px 2px 4px rgba(255,255,255,0.42), inset -3px -3px 6px rgba(0,0,0,0.55)`
+                  : isWallGo3D
+                    ? `inset -5px -4px 10px rgba(0,0,0,0.55), inset 2px 2px 5px rgba(255,255,255,0.22)`
+                    : `0 10px 20px rgba(0,0,0,0.5), 0 0 12px ${derivedColor}44, inset -2px -2px 6px rgba(0,0,0,0.4)`,
+        border: isV2Tower3D || isV2Tower2D
+          ? 'none'
+          : turnPhase === 'setup' && !isWallGo3D
+            ? '2px solid white'
+            : 'none'
       }}
     >
-      {/* 3D Revolving Spherical Surface Bands + Fixed Specular Highlight for Realistic Rolling */}
-      {isWallGo3D && (
+      {/* Wall Go II 3D Extruded Vertical Tower (Square Prism or Cylindrical Pillar) */}
+      {isV2Tower3D && towerHeightPx > 0 && (
+        <>
+          {/* Dark architectural base plinth seated on the board */}
+          <div
+            className="pointer-events-none"
+            style={{
+              position: 'absolute',
+              inset: '-5%',
+              borderRadius: isV2Square ? '14%' : '50%',
+              background: `linear-gradient(${towerLightGradDeg}deg, color-mix(in srgb, ${derivedColor} 45%, #1e293b) 0%, #090d16 100%)`,
+              boxShadow: isSelected ? `0 0 16px ${derivedColor}, 0 0 6px rgba(255,255,255,0.55)` : undefined,
+              transform: 'translateZ(0px)',
+            }}
+          />
+          {/* Dense parallel Z-slices forming the solid 3D tower shaft */}
+          {[0.06, 0.12, 0.18, 0.24, 0.30, 0.36, 0.42, 0.48, 0.54, 0.60, 0.66, 0.72, 0.78, 0.84, 0.90, 0.96].map((ratio, layerIdx) => {
+            const verticalAO = ((1 - ratio) * 0.36).toFixed(2);
+            const shaftGradient = isV2Square
+              ? `linear-gradient(rgba(0,0,0,${verticalAO}), rgba(0,0,0,${verticalAO})), linear-gradient(${towerLightGradDeg}deg, color-mix(in srgb, ${derivedColor} 58%, #ffffff) 0%, ${derivedColor} 32%, color-mix(in srgb, ${derivedColor} 58%, #000000) 68%, color-mix(in srgb, ${derivedColor} 22%, #000000) 100%)`
+              : `linear-gradient(rgba(0,0,0,${verticalAO}), rgba(0,0,0,${verticalAO})), linear-gradient(${towerLightGradDeg}deg, color-mix(in srgb, ${derivedColor} 54%, #ffffff) 0%, ${derivedColor} 24%, color-mix(in srgb, ${derivedColor} 72%, #000000) 56%, color-mix(in srgb, ${derivedColor} 26%, #000000) 85%, color-mix(in srgb, ${derivedColor} 44%, #000000) 100%)`;
+            return (
+              <div
+                key={layerIdx}
+                className="pointer-events-none"
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  borderRadius: pieceRadius,
+                  backgroundImage: shaftGradient,
+                  transform: `translateZ(${(towerHeightPx * ratio).toFixed(2)}px)`,
+                }}
+              />
+            );
+          })}
+          {/* Flat architectural top crown of the tower (no white border, soft natural shaded bevel) */}
+          <div
+            className="pointer-events-none"
+            style={{
+              position: 'absolute',
+              inset: 0,
+              borderRadius: pieceRadius,
+              backgroundImage: `linear-gradient(${towerLightGradDeg}deg, color-mix(in srgb, ${derivedColor} 58%, #ffffff) 0%, ${derivedColor} 48%, color-mix(in srgb, ${derivedColor} 66%, #000000) 100%)`,
+              boxShadow: isSelected
+                ? `0 0 18px ${derivedColor}, 0 0 8px rgba(255,255,255,0.65), inset 1.5px 1.5px 4px rgba(255,255,255,0.35), inset -2px -2px 5px rgba(0,0,0,0.4)`
+                : `0 0 8px ${derivedColor}44, inset 1.5px 1.5px 4px rgba(255,255,255,0.28), inset -2px -2px 5px rgba(0,0,0,0.42)`,
+              transform: `translateZ(${towerHeightPx.toFixed(2)}px)`,
+            }}
+          />
+          {/* Top-cap hit surface so tapping the elevated crown selects the tower smoothly */}
+          <div
+            style={{
+              position: 'absolute',
+              inset: '-6%',
+              borderRadius: pieceRadius,
+              transform: `translateZ(${(towerHeightPx + 1).toFixed(2)}px)`,
+              pointerEvents: (isClickable || isInvalidShobu || onToggleDeadStone) && !isLockedByRule ? 'auto' : 'none',
+              cursor: (isClickable || onToggleDeadStone || isInvalidShobu) && !isLockedByRule ? 'pointer' : 'default',
+            }}
+            onClick={handlePieceClick}
+          />
+        </>
+      )}
+
+      {/* 3D Revolving Spherical Surface Bands + Fixed Specular Highlight for Realistic Rolling (Non-V2 3D spheres) */}
+      {isWallGo3D && !isV2Piece && (
         <>
           <svg
             viewBox="-50 -50 100 100"
@@ -196,40 +338,17 @@ const Piece: React.FC<PieceProps> = ({
                onPointerEnterPiece?.(idx);
             }
           }}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (wasBoardDraggedRef?.current) return;
-            if (onToggleDeadStone) {
-              onToggleDeadStone();
-              return;
-            }
-            if (gameMode === 'abalone') return;
-            if (isInvalidShobu) {
-              onInvalidShobuClick?.();
-              return;
-            }
-            if (isClickable && !isLockedByRule) {
-              if (turnPhase === 'walling' && (gameMode === 'dominio' || gameMode === 'amazons')) {
-                onRevertMove?.();
-                return;
-              }
-              if (isSelected) {
-                if (canStay) onMove(pos);
-              } else {
-                onSelectPiece(idx);
-              }
-            }
-          }}
+          onClick={handlePieceClick}
         />
       </svg>
-      {!isWallGo3D && (
+      {!isWallGo3D && !isV2Piece && (
         <div className="absolute top-[12%] left-[12%] w-[25%] h-[25%] bg-white/30 rounded-full blur-[1px] pointer-events-none" />
       )}
       {isShobuActiveValid && !isSelected && (
         <div className={`absolute -inset-[3px] rounded-full border-[2px] border-emerald-400 pointer-events-none z-20 shadow-[0_0_8px_rgba(52,211,153,0.6)] ${gameMode !== 'baduk' ? 'animate-pulse' : ''}`} />
       )}
       {turnPhase === 'moving' && isClickable && !isLockedByRule && !isSelected && !isShobuActiveValid && (
-        <div className={`absolute -inset-1 rounded-full border border-white/30 opacity-20 pointer-events-none ${gameMode !== 'baduk' ? 'animate-ping' : ''}`} />
+        <div className={`absolute -inset-1 ${shapeRoundedClass} border border-white/30 opacity-20 pointer-events-none ${gameMode !== 'baduk' ? 'animate-ping' : ''}`} />
       )}
       {isOpponentLastMove && !isWinningPiece && (
         <>
@@ -270,8 +389,6 @@ interface BoardProps {
   isWallBreakingMode?: boolean;
   onBreakWall?: (r: number, c: number, side: any) => void;
   winner?: PlayerId | 'draw' | null;
-  suggestedMove?: Point;
-  suggestedWall?: Point;
   theme: BoardTheme;
   status: 'setup' | 'playing' | 'ended' | 'scoring';
   orbitoPhase?: 'shift' | 'place' | 'button';
@@ -295,14 +412,16 @@ interface BoardProps {
   onToggleBadukDeadStone?: (r: number, c: number) => void;
   isUserTurn?: boolean;
   penteLastOpponentMove?: Point | null;
+  wallGoVersion?: WallGoVersion;
+  onWallGoV2BreakMove?: (dest: Point, wallToBreak: { r1: number; c1: number; r2: number; c2: number }) => void;
 }
 
 const Board: React.FC<BoardProps> = ({ 
   onRevertMove, players, walls, currentPlayerIndex, turnPhase, onMove, onPlaceWall, 
   isAIThinking, onPlacePiece, onSelectPiece, onSelectOpponentPiece, onShiftOpponentPiece, selectedPieceIndex, territoryMap, 
-  isWallBreakingMode, onBreakWall, winner, suggestedMove, suggestedWall, theme, status,
+  isWallBreakingMode, onBreakWall, winner, theme, status,
   orbitoPhase, orbitoActionState, className, style, corsaAction, fugaWallPreview, onPreviewFugaWall, gameMode, aiTrace, abaloneSelectedIndices, pushedMarbles, penteDyingPieces, winningLine, shobuState, onInvalidShobuClick, badukStoneColor = 'classic', startingPlayerIndex = 0,
-  badukDeadStones = [], onToggleBadukDeadStone, isUserTurn, penteLastOpponentMove
+  badukDeadStones = [], onToggleBadukDeadStone, isUserTurn, penteLastOpponentMove, wallGoVersion = 'v1', onWallGoV2BreakMove
 }) => {
   const [isDraggingFugaWall, setIsDraggingFugaWall] = useState(false);
   const [isDraggingAbalone, setIsDraggingAbalone] = useState(false);
@@ -425,12 +544,39 @@ const Board: React.FC<BoardProps> = ({
       if (gameMode === 'abalone' && abaloneSelectedIndices && abaloneSelectedIndices.length > 0) {
         return getAbalonePossibleMoves(currentPlayer, abaloneSelectedIndices, players, theme);
       }
-      let cells = getReachableCells(currentPlayer.positions[selectedPieceIndex || 0], walls, players, theme.startsWith('amazons') ? Infinity : 2, theme, gameMode, shobuState?.passiveMove);
-      // Removed manual filter because getReachableCells now handles it natively!
+      const selPos = currentPlayer.positions[selectedPieceIndex || 0];
+      if (!selPos) return [];
+      let cells = getReachableCells(
+        selPos,
+        walls,
+        players,
+        theme.startsWith('amazons') ? Infinity : 2,
+        theme,
+        gameMode,
+        shobuState?.passiveMove,
+        gameMode === 'dominio' && wallGoVersion === 'v2' ? { wallGoVersion: 'v2', pieceType: selPos.pieceType } : undefined
+      );
       return cells;
     }
     return [];
-  }, [isActuallyUserTurn, turnPhase, selectedPieceIndex, isFugaWall, isWallBreakingMode, isFugaMove, gameMode, abaloneSelectedIndices, currentPlayer, players, theme, walls, orbitoPhase, orbitoActionState, winner, shobuState?.passiveMove]);
+  }, [isActuallyUserTurn, turnPhase, selectedPieceIndex, isFugaWall, isWallBreakingMode, isFugaMove, gameMode, abaloneSelectedIndices, currentPlayer, players, theme, walls, orbitoPhase, orbitoActionState, winner, shobuState?.passiveMove, wallGoVersion]);
+
+  const v2BreakMoves = React.useMemo(() => {
+    if (
+      gameMode !== 'dominio' ||
+      wallGoVersion !== 'v2' ||
+      !isWallBreakingMode ||
+      !isActuallyUserTurn ||
+      winner ||
+      turnPhase !== 'moving' ||
+      selectedPieceIndex === null
+    ) {
+      return [];
+    }
+    const selPos = currentPlayer?.positions[selectedPieceIndex];
+    if (!selPos) return [];
+    return getWallGoV2BreakableMoves(selPos, walls, players, theme, selPos.pieceType);
+  }, [gameMode, wallGoVersion, isWallBreakingMode, isActuallyUserTurn, winner, turnPhase, selectedPieceIndex, currentPlayer, walls, players, theme]);
 
   const wallOptions = (isActuallyUserTurn && turnPhase === 'walling' && selectedPieceIndex !== null && !isFugaWall)
     ? getWallOptions(currentPlayer.positions[selectedPieceIndex!], walls, theme, players, gameMode)
@@ -777,6 +923,9 @@ const Board: React.FC<BoardProps> = ({
     };
   }, [players, walls, boardRatio]);
 
+  const getPlayerColor = (id: PlayerId): string =>
+    players.find((pl) => pl.id === id)?.color || PLAYER_COLORS[id];
+
   const renderWall = (w: Wall) => {
     if (!w.id.includes('|')) {
       // Burnt cell in Amazons is now rendered via getCellColor
@@ -804,10 +953,11 @@ const Board: React.FC<BoardProps> = ({
     const deltaX = l2 - l1;
     
     const angle = Math.atan2(deltaY, deltaX * boardRatio) * (180 / Math.PI);
-    const wallColor = PLAYER_COLORS[w.ownerId];
+    const isVirtualWall = Boolean(w.isVirtual);
+    const wallColor = isVirtualWall ? '#fbbf24' : getPlayerColor(w.ownerId);
     // 24px max height at 38° max tilt, scaled by bottom-to-top riseProgress (0 -> 1)
     const riseProgress = wallRiseTracksRef.current[w.id]?.progress ?? 1;
-    const fullWall3DHeightPx = isWallGo3D ? Math.round(24 * Math.min(1, Math.max(0.65, wallGoTiltX / 34))) : 0;
+    const fullWall3DHeightPx = isWallGo3D ? Math.round((isVirtualWall ? 20 : 24) * Math.min(1, Math.max(0.65, wallGoTiltX / 34))) : 0;
     const wall3DHeightPx = fullWall3DHeightPx * riseProgress;
     const baseZPx = isWallGo3D ? (2.5 * Math.min(1, riseProgress * 1.8)).toFixed(2) : '0';
 
@@ -818,20 +968,27 @@ const Board: React.FC<BoardProps> = ({
         style={{
           top: `${midTop}%`,
           left: `${midLeft}%`,
-          width: isHex ? '6px' : isWallGo3D ? '8px' : '6px',
+          width: isHex ? '6px' : isWallGo3D ? (isVirtualWall ? '7px' : '8px') : '6px',
           height: `${wallHeightPerc}%`, 
-          backgroundColor: wallColor,
-          opacity: isWallGo3D ? Math.min(1, 0.25 + riseProgress * 0.75) : 1,
+          backgroundColor: isVirtualWall ? 'rgba(251, 191, 36, 0.72)' : wallColor,
+          backgroundImage: isVirtualWall && !isWallGo3D
+            ? 'repeating-linear-gradient(0deg, rgba(255,255,255,0.92) 0px, rgba(255,255,255,0.92) 5px, rgba(251,191,36,0.55) 5px, rgba(251,191,36,0.55) 10px)'
+            : undefined,
+          opacity: isWallGo3D ? Math.min(1, 0.25 + riseProgress * (isVirtualWall ? 0.62 : 0.75)) : isVirtualWall ? 0.92 : 1,
           transform: isWallGo3D
             ? `translate(-50%, -50%) rotate(${angle}deg) translateZ(${baseZPx}px)`
             : `translate(-50%, -50%) rotate(${angle}deg)`,
           transformStyle: isWallGo3D ? 'preserve-3d' : undefined,
-          boxShadow: isHex 
-            ? `0 0 5px ${wallColor}, inset 0 0 4px rgba(0,0,0,0.5)` 
-            : isWallGo3D
-              ? `0 0 6px ${wallColor}`
-              : `0 0 10px ${wallColor}`,
-          border: isHex ? '1px solid rgba(255,255,255,0.4)' : 'none',
+          boxShadow: isVirtualWall
+            ? `0 0 12px rgba(251, 191, 36, 0.95), 0 0 4px rgba(255, 255, 255, 0.85)`
+            : isHex 
+              ? `0 0 5px ${wallColor}, inset 0 0 4px rgba(0,0,0,0.5)` 
+              : isWallGo3D
+                ? `0 0 6px ${wallColor}`
+                : `0 0 10px ${wallColor}`,
+          border: isVirtualWall
+            ? '1px dashed rgba(255, 255, 255, 0.9)'
+            : isHex ? '1px solid rgba(255,255,255,0.4)' : 'none',
           borderRadius: '3px'
         }}
       >
@@ -839,7 +996,7 @@ const Board: React.FC<BoardProps> = ({
           <>
             {/* Sub-pixel dense parallel 3D Z-slices (14 layers) extruding from bottom (0px) to top (wall3DHeightPx) */}
             {[0.07, 0.14, 0.21, 0.28, 0.35, 0.42, 0.49, 0.56, 0.63, 0.70, 0.77, 0.84, 0.91, 0.96].map((ratio, layerIdx) => {
-              const shadeAlpha = (1 - ratio) * 0.52;
+              const shadeAlpha = (1 - ratio) * (isVirtualWall ? 0.28 : 0.52);
               return (
                 <div
                   key={layerIdx}
@@ -847,7 +1004,9 @@ const Board: React.FC<BoardProps> = ({
                   style={{
                     position: 'absolute',
                     inset: 0,
-                    background: `linear-gradient(rgba(0,0,0,${shadeAlpha.toFixed(2)}), rgba(0,0,0,${shadeAlpha.toFixed(2)})), ${wallColor}`,
+                    background: isVirtualWall
+                      ? `linear-gradient(rgba(255,255,255,${(ratio * 0.28).toFixed(2)}), rgba(251,191,36,${(0.35 + ratio * 0.35).toFixed(2)}))`
+                      : `linear-gradient(rgba(0,0,0,${shadeAlpha.toFixed(2)}), rgba(0,0,0,${shadeAlpha.toFixed(2)})), ${wallColor}`,
                     transform: `translateZ(${(wall3DHeightPx * ratio).toFixed(2)}px)`,
                     borderRadius: '3px',
                   }}
@@ -860,11 +1019,13 @@ const Board: React.FC<BoardProps> = ({
               style={{
                 position: 'absolute',
                 inset: 0,
-                backgroundColor: wallColor,
+                backgroundColor: isVirtualWall ? '#fde68a' : wallColor,
                 transform: `translateZ(${wall3DHeightPx.toFixed(2)}px)`,
                 borderRadius: '3px',
-                border: '1.5px solid rgba(255,255,255,0.88)',
-                boxShadow: `0 0 ${Math.round(4 + 6 * riseProgress)}px ${wallColor}`,
+                border: isVirtualWall ? '1.5px dashed rgba(255,255,255,0.95)' : '1.5px solid rgba(255,255,255,0.88)',
+                boxShadow: isVirtualWall
+                  ? `0 0 ${Math.round(8 + 6 * riseProgress)}px rgba(251,191,36,0.95)`
+                  : `0 0 ${Math.round(4 + 6 * riseProgress)}px ${wallColor}`,
               }}
             />
           </>
@@ -876,7 +1037,7 @@ const Board: React.FC<BoardProps> = ({
   const getCellColor = (r: number, c: number) => {
     if (theme.startsWith('amazons')) {
       const burntCell = walls.find(w => w.id === `${r},${c}`);
-      if (burntCell) return `${PLAYER_COLORS[burntCell.ownerId as PlayerId]}60`; // Reduced intensity for burnt cells
+      if (burntCell) return `${getPlayerColor(burntCell.ownerId as PlayerId)}60`; // Reduced intensity for burnt cells
     }
     
     if (theme === 'shobu' || theme === 'shobu-scacchiera') {
@@ -899,7 +1060,7 @@ const Board: React.FC<BoardProps> = ({
 
     if (gameMode !== 'pente' && gameMode !== 'orbito' && gameMode !== 'abalone' && gameMode !== 'hex' && gameMode !== 'corsa') {
       const ownerId = territoryMap[`${r},${c}`];
-      if (ownerId) return `${PLAYER_COLORS[ownerId]}80`;
+      if (ownerId) return `${getPlayerColor(ownerId)}80`;
     }
     
     if (theme.startsWith('abalone')) return 'rgba(0,0,0,0.6)';
@@ -1832,6 +1993,13 @@ const Board: React.FC<BoardProps> = ({
                   <stop offset="88%" stopColor="rgba(2, 4, 12, 0.18)" />
                   <stop offset="100%" stopColor="rgba(2, 4, 12, 0)" />
                 </radialGradient>
+                {/* Directional cast shadow gradient for Wall Go II cylindrical towers */}
+                <linearGradient id="wallgo-v2-cyl-shadow" x1="0%" y1="50%" x2="100%" y2="50%">
+                  <stop offset="0%" stopColor="rgba(2, 4, 12, 0.80)" />
+                  <stop offset="48%" stopColor="rgba(2, 4, 12, 0.56)" />
+                  <stop offset="82%" stopColor="rgba(2, 4, 12, 0.24)" />
+                  <stop offset="100%" stopColor="rgba(2, 4, 12, 0.04)" />
+                </linearGradient>
               </defs>
 
               {/* Wall Directional Cast Shadows (with full wall thickness so horizontal walls cast a realistic band shadow) */}
@@ -1878,7 +2046,7 @@ const Board: React.FC<BoardProps> = ({
                 );
               })}
 
-              {/* Natural Elliptical Sphere Cast Shadows + Contact Ambient Occlusion gliding in sync with rolling 3D spheres */}
+              {/* Directional Cast Shadows + Contact Ambient Occlusion (Tower prism/cylinder shadows in Wall Go II, elliptical sphere shadows elsewhere) */}
               {players.map((p) =>
                 p.positions.map((pos, idx) => {
                   const pieceKey = pos.id || `${p.id}-${idx}`;
@@ -1886,6 +2054,80 @@ const Board: React.FC<BoardProps> = ({
                   const s = track ? { left: `${track.curLeft}%`, top: `${track.curTop}%` } : getPosStyle(pos);
                   const cx = parseFloat(s.left as string) * 10;
                   const cy = parseFloat(s.top as string) * 10;
+
+                  const isV2TowerShadow = gameMode === 'dominio' && wallGoVersion === 'v2' && !isHex;
+                  if (isV2TowerShadow) {
+                    const towerHalf = pieceRadiusSvg * 0.84;
+                    const towerShadowLen = pieceRadiusSvg * 2.25 * tiltFactor;
+                    const tdx = Math.cos(shadowAngleRad) * towerShadowLen;
+                    const tdy = Math.sin(shadowAngleRad) * towerShadowLen;
+
+                    if (pos.pieceType === 'square') {
+                      const basePts = [
+                        { x: cx - towerHalf, y: cy - towerHalf },
+                        { x: cx + towerHalf, y: cy - towerHalf },
+                        { x: cx + towerHalf, y: cy + towerHalf },
+                        { x: cx - towerHalf, y: cy + towerHalf },
+                      ];
+                      const topPts = basePts.map((pt) => ({ x: pt.x + tdx, y: pt.y + tdy }));
+                      const hull = computeConvexHull2D([...basePts, ...topPts]);
+                      const polyStr = hull.map((pt) => `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(' ');
+                      const gradId = `wallgo-v2-sq-sh-${p.id}-${idx}`;
+                      return (
+                        <g key={`piece-shadow-3d-${pieceKey}`}>
+                          <defs>
+                            <linearGradient
+                              id={gradId}
+                              gradientUnits="userSpaceOnUse"
+                              x1={cx.toFixed(1)}
+                              y1={cy.toFixed(1)}
+                              x2={(cx + tdx).toFixed(1)}
+                              y2={(cy + tdy).toFixed(1)}
+                            >
+                              <stop offset="0%" stopColor="rgba(2, 4, 12, 0.82)" />
+                              <stop offset="52%" stopColor="rgba(2, 4, 12, 0.54)" />
+                              <stop offset="86%" stopColor="rgba(2, 4, 12, 0.22)" />
+                              <stop offset="100%" stopColor="rgba(2, 4, 12, 0.05)" />
+                            </linearGradient>
+                          </defs>
+                          {/* Exact 3D square prism directional cast shadow */}
+                          <polygon
+                            points={polyStr}
+                            fill={`url(#${gradId})`}
+                          />
+                          {/* Ground contact AO directly under the square tower base */}
+                          <rect
+                            x={(cx - towerHalf * 1.07).toFixed(1)}
+                            y={(cy - towerHalf * 1.07).toFixed(1)}
+                            width={(towerHalf * 2.14).toFixed(1)}
+                            height={(towerHalf * 2.14).toFixed(1)}
+                            rx={(towerHalf * 0.22).toFixed(1)}
+                            fill="rgba(2, 4, 12, 0.72)"
+                          />
+                        </g>
+                      );
+                    }
+
+                    // Cylindrical vertical tower: directional capsule/stadium cast shadow + circular base AO
+                    const r = towerHalf;
+                    const len = towerShadowLen;
+                    const capsulePath = `M 0 ${(-r).toFixed(1)} L ${len.toFixed(1)} ${(-r).toFixed(1)} A ${r.toFixed(1)} ${r.toFixed(1)} 0 0 1 ${len.toFixed(1)} ${r.toFixed(1)} L 0 ${r.toFixed(1)} A ${r.toFixed(1)} ${r.toFixed(1)} 0 0 1 0 ${(-r).toFixed(1)} Z`;
+                    return (
+                      <g
+                        key={`piece-shadow-3d-${pieceKey}`}
+                        transform={`translate(${cx.toFixed(1)}, ${cy.toFixed(1)}) rotate(${shadowAngleDeg.toFixed(1)})`}
+                      >
+                        <path d={capsulePath} fill="url(#wallgo-v2-cyl-shadow)" />
+                        <circle
+                          cx="0"
+                          cy="0"
+                          r={(r * 1.12).toFixed(1)}
+                          fill="url(#wallgo-sphere-ao)"
+                        />
+                      </g>
+                    );
+                  }
+
                   return (
                     <g
                       key={`piece-shadow-3d-${pieceKey}`}
@@ -1971,13 +2213,24 @@ const Board: React.FC<BoardProps> = ({
             }}
             onMove={onMove}
             turnPhase={turnPhase}
-            hasPossibleMoves={gameMode === 'domineering' || gameMode === 'baduk' || (gameMode === 'abalone' && abaloneSelectedIndices && abaloneSelectedIndices.includes(i)) ? true : (p.id !== currentPlayer?.id ? true : (gameMode === 'dominio' ? (getReachableCells(pos, walls, players, 2, theme, gameMode).length > 1 || getWallOptions(pos, walls, theme, players, gameMode).length > 0) : getReachableCells(pos, walls, players, theme.startsWith('amazons') ? Infinity : 2, theme, gameMode, shobuState?.passiveMove).length > 0))}
+            hasPossibleMoves={
+              gameMode === 'domineering' || gameMode === 'baduk' || (gameMode === 'abalone' && abaloneSelectedIndices && abaloneSelectedIndices.includes(i))
+                ? true
+                : p.id !== currentPlayer?.id
+                  ? true
+                  : gameMode === 'dominio'
+                    ? wallGoVersion === 'v2'
+                      ? (getReachableCells(pos, walls, players, 2, theme, gameMode, undefined, { wallGoVersion: 'v2', pieceType: pos.pieceType }).length > 0 || (p.hasWallbreaker && getWallGoV2BreakableMoves(pos, walls, players, theme, pos.pieceType).length > 0))
+                      : (getReachableCells(pos, walls, players, 2, theme, gameMode).length > 1 || getWallOptions(pos, walls, theme, players, gameMode).length > 0)
+                    : getReachableCells(pos, walls, players, theme.startsWith('amazons') ? Infinity : 2, theme, gameMode, shobuState?.passiveMove).length > 0
+            }
             isHex={isHex}
             getPosStyle={getPosStyle}
             pieceWidthPerc={pieceWidthPerc}
             boardRatio={boardRatio}
-            canStay={!gameMode?.startsWith('amazons') && gameMode !== 'shobu' && (gameMode !== 'dominio' || getWallOptions(pos, walls, theme, players, gameMode).length > 0)}
+            canStay={!(gameMode === 'dominio' && wallGoVersion === 'v2') && !gameMode?.startsWith('amazons') && gameMode !== 'shobu' && (gameMode !== 'dominio' || getWallOptions(pos, walls, theme, players, gameMode).length > 0)}
             gameMode={gameMode}
+            wallGoVersion={wallGoVersion}
             badukStoneColor={badukStoneColor}
             isDeadBadukStone={gameMode === 'baduk' && (status === 'scoring' || status === 'ended') && badukDeadStones.includes(`${pos.r},${pos.c}`)}
             onToggleDeadStone={(gameMode === 'baduk' && status === 'scoring') ? () => onToggleBadukDeadStone?.(pos.r, pos.c) : undefined}
@@ -2122,51 +2375,6 @@ const Board: React.FC<BoardProps> = ({
           </div>
         ))}
 
-        {/* Tactical Suggestions */}
-        {!winner && suggestedMove && (
-          <div
-            className={`absolute w-[10%] h-[10%] ${isWallGo3D ? '' : '-translate-x-1/2 -translate-y-1/2'} z-[150] pointer-events-none flex items-center justify-center`}
-            style={{
-              ...getPosStyle(suggestedMove),
-              transform: isWallGo3D ? 'translate(-50%, -50%) translateZ(14px)' : undefined,
-            }}
-          >
-            <div className="w-4 h-4 bg-blue-400 rounded-full shadow-[0_0_15px_#60a5fa] animate-ping" />
-            <div className="absolute w-2 h-2 bg-white rounded-full" />
-          </div>
-        )}
-
-        {!winner && suggestedWall && (() => {
-          const piecePos = suggestedMove || (selectedPieceIndex !== null ? currentPlayer.positions[selectedPieceIndex] : null);
-          if (!piecePos) return null;
-          
-          const s1 = getPosStyle(piecePos);
-          const s2 = getPosStyle(suggestedWall);
-          const t1 = parseFloat(s1.top);
-          const l1 = parseFloat(s1.left);
-          const t2 = parseFloat(s2.top);
-          const l2 = parseFloat(s2.left);
-          const midTop = (t1 + t2) / 2;
-          const midLeft = (l1 + l2) / 2;
-          const angle = Math.atan2(t2 - t1, (l2 - l1) * boardRatio) * (180 / Math.PI);
-          
-          return (
-            <div 
-              className="absolute z-[150] rounded-full animate-pulse pointer-events-none"
-              style={{
-                top: `${midTop}%`,
-                left: `${midLeft}%`,
-                width: '8px',
-                height: `${wallHeightPerc}%`, 
-                backgroundColor: '#34d399',
-                transform: isWallGo3D ? `translate(-50%, -50%) rotate(${angle}deg) translateZ(14px)` : `translate(-50%, -50%) rotate(${angle}deg)`,
-                boxShadow: '0 0 20px #34d399, 0 0 10px white, 0 0 40px #34d399',
-                border: '2px solid white'
-              }}
-            />
-          );
-        })()}
-
         {/* AI Trace for Amazons */}
         {aiTrace && (() => {
           const s1 = getPosStyle(aiTrace.from);
@@ -2192,10 +2400,10 @@ const Board: React.FC<BoardProps> = ({
                 left: `${l1}%`,
                 width: `${length}%`,
                 height: '4px',
-                backgroundColor: PLAYER_COLORS[players[currentPlayerIndex].id],
+                backgroundColor: getPlayerColor(players[currentPlayerIndex].id),
                 transform: `${traceZ}rotate(${angle}deg)`,
                 transformOrigin: '0 50%',
-                boxShadow: `0 0 15px ${PLAYER_COLORS[players[currentPlayerIndex].id]}`,
+                boxShadow: `0 0 15px ${getPlayerColor(players[currentPlayerIndex].id)}`,
                 opacity: 0.8,
                 animation: 'aiTraceAnim 0.6s ease-out forwards'
               }}
@@ -2212,8 +2420,8 @@ const Board: React.FC<BoardProps> = ({
           );
         })()}
 
-        {/* Wall Breaker Overlay */}
-        {isWallBreakingMode && isActuallyUserTurn && !winner && isSelectedPieceEnclosed && players[currentPlayerIndex].positions.map((p: Point, i: number) => {
+        {/* Wall Breaker Overlay — Wall Go I (adjacent wall smash) */}
+        {wallGoVersion !== 'v2' && isWallBreakingMode && isActuallyUserTurn && !winner && isSelectedPieceEnclosed && players[currentPlayerIndex].positions.map((p: Point, i: number) => {
           if (i !== selectedPieceIndex) return null;
           const neighbors = getNeighbors(p.r, p.c, theme);
           
@@ -2235,6 +2443,41 @@ const Board: React.FC<BoardProps> = ({
             }
             return null;
           });
+        })}
+
+        {/* Wall Breaker Overlay — Wall Go II (path-based break & move destinations) */}
+        {wallGoVersion === 'v2' && v2BreakMoves.length > 0 && v2BreakMoves.map((bm, idx) => {
+          const destStyle = getPosStyle({ r: bm.r, c: bm.c });
+          const w1Style = getPosStyle({ r: bm.wallToBreak.r1, c: bm.wallToBreak.c1 });
+          const w2Style = getPosStyle({ r: bm.wallToBreak.r2, c: bm.wallToBreak.c2 });
+          const midTop = (parseFloat(String(w1Style.top)) + parseFloat(String(w2Style.top))) / 2;
+          const midLeft = (parseFloat(String(w1Style.left)) + parseFloat(String(w2Style.left))) / 2;
+          return (
+            <React.Fragment key={`v2-break-${bm.r}-${bm.c}-${idx}`}>
+              <div
+                className="absolute w-3 h-3 bg-amber-500/90 rounded-full border border-white shadow-[0_0_10px_rgba(245,158,11,0.9)] z-[115] pointer-events-none animate-ping"
+                style={{
+                  top: `${midTop}%`,
+                  left: `${midLeft}%`,
+                  transform: isWallGo3D ? 'translate(-50%, -50%) translateZ(16px)' : 'translate(-50%, -50%)',
+                }}
+              />
+              <div
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (wasBoardDraggedRef.current) return;
+                  onWallGoV2BreakMove?.({ r: bm.r, c: bm.c }, bm.wallToBreak);
+                }}
+                className={`absolute ${isHex ? 'w-6 h-6 text-[10px]' : 'w-9 h-9 text-sm'} bg-gradient-to-br from-amber-500 to-red-600 rounded-full border-2 border-white shadow-[0_0_18px_rgba(245,158,11,0.95)] flex items-center justify-center z-[125] cursor-pointer pointer-events-auto active:scale-90 transition-transform animate-pulse`}
+                style={{
+                  ...destStyle,
+                  transform: isWallGo3D ? 'translate(-50%, -50%) translateZ(18px)' : 'translate(-50%, -50%)',
+                }}
+              >
+                🔨
+              </div>
+            </React.Fragment>
+          );
         })}
       </div>
       {hexZoomCell && portalTarget && createPortal(

@@ -142,6 +142,32 @@ export const PylosBoard: React.FC<PylosBoardProps> = ({
     isWinningApex: boolean;
   } | null>(null);
 
+  type RecoverFlyAnim = {
+    id: number;
+    playerId: PlayerId;
+    targetIdx: number;
+    startX: number;
+    startY: number;
+    startRadius: number;
+    endX: number;
+    endY: number;
+    endRadius: number;
+    startTime: number;
+    durationMs: number;
+    progress: number;
+  };
+  const [recoverAnims, setRecoverAnims] = useState<RecoverFlyAnim[]>([]);
+  const recoverIdRef = useRef<number>(0);
+
+  const boardSvgRef = useRef<SVGSVGElement | null>(null);
+  const reserveSlotRefs = useRef<Record<number, (SVGSVGElement | null)[]>>({
+    1: Array(15).fill(null),
+    2: Array(15).fill(null),
+  });
+  const getPyramidPointRef = useRef<
+    ((level: PylosLevel, r: number, c: number) => { x: number; y: number; radius: number }) | null
+  >(null);
+
   const lastAnimMoveRef = useRef<PylosState['lastMove']>(pylosState.lastMove);
   const hasMountedRef = useRef<boolean>(false);
 
@@ -198,7 +224,7 @@ export const PylosBoard: React.FC<PylosBoardProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, [selectedRaiseFrom]);
 
-  // Smooth drop-from-above (place) and parabolic lift-and-drop (raise) animations
+  // Smooth drop-from-above (place), parabolic lift-and-drop (raise), and board-to-tray recovery flight animations
   useEffect(() => {
     if (!hasMountedRef.current) {
       hasMountedRef.current = true;
@@ -206,9 +232,77 @@ export const PylosBoard: React.FC<PylosBoardProps> = ({
       return;
     }
 
+    const prevMove = lastAnimMoveRef.current;
     const move = pylosState.lastMove;
-    if (!move || move === lastAnimMoveRef.current) return;
+    if (!move || move === prevMove) return;
     lastAnimMoveRef.current = move;
+
+    // 1. Check if one or more spheres were just recovered to the player's reserve tray
+    const recoveredList = move.recovered;
+    if (recoveredList && recoveredList.length > 0) {
+      const prevLen =
+        prevMove?.recovered && prevMove.playerId === move.playerId
+          ? prevMove.recovered.length
+          : 0;
+      const newlyRecovered = recoveredList.slice(prevLen);
+      const recoverPlayerId = move.playerId;
+
+      if (newlyRecovered.length > 0 && boardSvgRef.current && getPyramidPointRef.current) {
+        const ctm = boardSvgRef.current.getScreenCTM();
+        if (ctm) {
+          const scaleFactor = Math.hypot(ctm.a, ctm.b);
+          const nowTs = performance.now();
+          const currentReserve = pylosState.reserve[recoverPlayerId];
+          const newFlyItems: RecoverFlyAnim[] = [];
+
+          newlyRecovered.forEach((coord, idxOffset) => {
+            const pt = getPyramidPointRef.current!(coord.level, coord.r, coord.c);
+            const startX = ctm.a * pt.x + ctm.c * pt.y + ctm.e;
+            const startY = ctm.b * pt.x + ctm.d * pt.y + ctm.f;
+            const startRadius = Math.max(8, pt.radius * scaleFactor);
+
+            const targetIdx = Math.max(
+              0,
+              Math.min(14, currentReserve - 1 - (newlyRecovered.length - 1 - idxOffset))
+            );
+            const trayEl = reserveSlotRefs.current[recoverPlayerId]?.[targetIdx];
+            const rect = trayEl?.getBoundingClientRect();
+
+            const endX = rect && rect.width > 0 ? rect.left + rect.width * 0.5 : startX;
+            const endY =
+              rect && rect.height > 0
+                ? rect.top + rect.height * (11.5 / 24)
+                : typeof window !== 'undefined'
+                  ? window.innerHeight - 90
+                  : startY + 220;
+            const endRadius = rect && rect.width > 0 ? Math.max(4.5, rect.width * (8.8 / 24)) : 6.5;
+
+            if (Number.isFinite(startX) && Number.isFinite(startY) && Number.isFinite(endX) && Number.isFinite(endY)) {
+              recoverIdRef.current += 1;
+              newFlyItems.push({
+                id: recoverIdRef.current,
+                playerId: recoverPlayerId,
+                targetIdx,
+                startX,
+                startY,
+                startRadius,
+                endX,
+                endY,
+                endRadius,
+                startTime: nowTs + idxOffset * 110,
+                durationMs: 700,
+                progress: 0,
+              });
+            }
+          });
+
+          if (newFlyItems.length > 0) {
+            setRecoverAnims((prev) => [...prev, ...newFlyItems]);
+          }
+        }
+      }
+      return;
+    }
 
     if ((move.type === 'place' || move.type === 'raise') && move.to) {
       const toCoord = move.to;
@@ -254,7 +348,35 @@ export const PylosBoard: React.FC<PylosBoardProps> = ({
       rafId = requestAnimationFrame(tick);
       return () => cancelAnimationFrame(rafId);
     }
-  }, [pylosState.lastMove, pylosState.winner, pylosState.winReason]);
+  }, [pylosState.lastMove, pylosState.winner, pylosState.winReason, pylosState.reserve]);
+
+  // Shared 60fps driver for spheres flying from board into reserve tray
+  const hasRecoverAnims = recoverAnims.length > 0;
+  useEffect(() => {
+    if (!hasRecoverAnims) return;
+    let rafId = 0;
+    let cancelled = false;
+    const tick = (now: number) => {
+      if (cancelled) return;
+      setRecoverAnims((prev) => {
+        if (prev.length === 0) return prev;
+        const next: RecoverFlyAnim[] = [];
+        for (const item of prev) {
+          const p = Math.min(1, Math.max(0, (now - item.startTime) / item.durationMs));
+          if (p < 1) {
+            next.push({ ...item, progress: p });
+          }
+        }
+        return next;
+      });
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+    };
+  }, [hasRecoverAnims]);
 
   const canActMove =
     isUserTurn &&
@@ -496,6 +618,8 @@ export const PylosBoard: React.FC<PylosBoardProps> = ({
     };
   }, [boardYaw, boardPitch]);
 
+  getPyramidPointRef.current = getPyramid3DPoint;
+
   const SOCKET_RING_RX = 34.2;
   const SOCKET_BOWL_RX = 32.4;
   const socketRy = SOCKET_RING_RX * boardPitch;
@@ -584,8 +708,19 @@ export const PylosBoard: React.FC<PylosBoardProps> = ({
       <div className="flex flex-wrap gap-1 justify-center items-center py-0.5">
         {Array.from({ length: maxSpheres }, (_, idx) => {
           const present = idx < count;
+          const isFlyingIntoSlot = recoverAnims.some(
+            (a) => a.playerId === playerId && a.targetIdx === idx && a.progress < 0.92
+          );
+          const showStaticSphere = present && !isFlyingIntoSlot;
           return (
-            <svg key={idx} viewBox="-12 -12 24 24" className="w-4 h-4 sm:w-4.5 sm:h-4.5 overflow-visible">
+            <svg
+              key={idx}
+              ref={(el) => {
+                reserveSlotRefs.current[playerId][idx] = el;
+              }}
+              viewBox="-12 -12 24 24"
+              className="w-4 h-4 sm:w-4.5 sm:h-4.5 overflow-visible"
+            >
               <circle
                 cx={0}
                 cy={1}
@@ -594,7 +729,7 @@ export const PylosBoard: React.FC<PylosBoardProps> = ({
                 stroke={isNeon ? '#334155' : '#492718'}
                 strokeWidth={0.9}
               />
-              {present && (
+              {showStaticSphere && (
                 <>
                   <circle
                     cx={0.5}
@@ -949,6 +1084,7 @@ export const PylosBoard: React.FC<PylosBoardProps> = ({
         }`}
       >
         <svg
+          ref={boardSvgRef}
           viewBox={`0 ${endGameViewBoxTop} 460 ${activeViewBoxHeight}`}
           className="w-full h-full max-h-full overflow-visible select-none"
           preserveAspectRatio={pylosState.winner ? 'xMidYMin meet' : 'xMidYMid meet'}
@@ -1741,6 +1877,146 @@ export const PylosBoard: React.FC<PylosBoardProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* VIEWPORT OVERLAY: Smooth 3D Sphere Recovery Flight from Board into Reserve Tray */}
+      {recoverAnims.length > 0 && (
+        <svg
+          className="fixed inset-0 w-full h-full pointer-events-none z-[90] overflow-visible"
+          aria-hidden="true"
+        >
+          <defs>
+            <PylosSphereSharedDefs prefix="pylos-fly" boardStyle={boardStyle} />
+            <clipPath id="pylos-fly-unit-clip">
+              <circle cx={0} cy={0} r={1} />
+            </clipPath>
+          </defs>
+          {recoverAnims.map((anim) => {
+            const t = Math.min(1, Math.max(0, anim.progress));
+            // Quintic smoothstep for fluid takeoff, mid-air arc, and soft tray touchdown
+            const u = t * t * t * (t * (t * 6 - 15) + 10);
+            const inv = 1 - u;
+
+            const p0x = anim.startX;
+            const p0y = anim.startY;
+            const p1x = anim.startX + (anim.endX - anim.startX) * 0.08;
+            const p1y = anim.startY - 76;
+            const p2x = anim.startX + (anim.endX - anim.startX) * 0.72;
+            const p2y = Math.min(anim.startY, anim.endY) - 22;
+            const p3x = anim.endX;
+            const p3y = anim.endY;
+
+            const curX =
+              inv * inv * inv * p0x +
+              3 * inv * inv * u * p1x +
+              3 * inv * u * u * p2x +
+              u * u * u * p3x;
+            const curY =
+              inv * inv * inv * p0y +
+              3 * inv * inv * u * p1y +
+              3 * inv * u * u * p2y +
+              u * u * u * p3y;
+
+            // Gentle pop up on lift followed by smooth shrink down to the tray socket radius
+            const baseRadius =
+              anim.startRadius + (anim.endRadius - anim.startRadius) * Math.pow(u, 0.88);
+            const liftPop = 1 + 0.09 * Math.sin(Math.PI * Math.min(1, u / 0.42)) * (1 - u);
+            const curRadius = Math.max(3, baseRadius * liftPop);
+
+            const arcHeight = Math.sin(Math.PI * u);
+            const shadowDx = 6 + 10 * arcHeight;
+            const shadowDy = 10 + 24 * arcHeight;
+
+            return (
+              <g key={`fly-${anim.id}`} className="pointer-events-none">
+                {/* Floating drop shadow */}
+                <ellipse
+                  cx={curX + shadowDx}
+                  cy={curY + shadowDy}
+                  rx={curRadius * 0.92}
+                  ry={curRadius * 0.56}
+                  fill="rgba(0, 0, 0, 0.36)"
+                  opacity={Math.max(0.08, 0.72 * (1 - u * 0.55))}
+                />
+
+                {/* Soft arrival glow ring on tray socket */}
+                {u > 0.72 && (
+                  <circle
+                    cx={anim.endX}
+                    cy={anim.endY}
+                    r={anim.endRadius * (1 + (1 - u) * 3.2)}
+                    fill="none"
+                    stroke="#34d399"
+                    strokeWidth={1.6}
+                    opacity={Math.max(0, Math.min(0.85, (1 - u) * 3.5))}
+                  />
+                )}
+
+                {/* Full 3D Shaded Sphere */}
+                <g
+                  transform={`translate(${curX}, ${curY}) scale(${curRadius})`}
+                  clipPath="url(#pylos-fly-unit-clip)"
+                >
+                  <circle
+                    cx={0}
+                    cy={0}
+                    r={1}
+                    fill={anim.playerId === 1 ? 'url(#pylos-fly-light)' : 'url(#pylos-fly-dark)'}
+                  />
+                  <g
+                    fill="none"
+                    stroke={
+                      isNeon
+                        ? anim.playerId === 1
+                          ? '#bfdbfe'
+                          : '#fecaca'
+                        : anim.playerId === 1
+                          ? '#876330'
+                          : '#734b38'
+                    }
+                    opacity={isNeon ? 0.08 : anim.playerId === 1 ? 0.16 : 0.12}
+                  >
+                    <ellipse cx={-0.14} cy={-0.22} rx={0.26} ry={0.17} transform="rotate(-14 -0.14 -0.22)" strokeWidth={0.025} />
+                    <ellipse cx={-0.11} cy={-0.17} rx={0.46} ry={0.30} transform="rotate(-14 -0.11 -0.17)" strokeWidth={0.022} />
+                    <ellipse cx={-0.07} cy={-0.11} rx={0.68} ry={0.45} transform="rotate(-14 -0.07 -0.11)" strokeWidth={0.024} />
+                  </g>
+                  <circle
+                    cx={0}
+                    cy={0}
+                    r={1}
+                    fill={anim.playerId === 1 ? 'url(#pylos-fly-bounce-light)' : 'url(#pylos-fly-bounce-dark)'}
+                  />
+                  <circle
+                    cx={0}
+                    cy={0}
+                    r={1}
+                    fill={anim.playerId === 1 ? 'url(#pylos-fly-spec-light)' : 'url(#pylos-fly-spec-dark)'}
+                  />
+                  <ellipse
+                    cx={-0.31}
+                    cy={-0.35}
+                    rx={0.13}
+                    ry={0.09}
+                    transform="rotate(-28 -0.31 -0.35)"
+                    fill="#fffcf6"
+                    opacity={anim.playerId === 1 ? 0.44 : 0.56}
+                  />
+                </g>
+
+                {/* Crisp Sphere Rim + Subtle Lift Highlight */}
+                <circle
+                  cx={curX}
+                  cy={curY}
+                  r={curRadius}
+                  fill="none"
+                  stroke={u < 0.35 ? '#86efac' : isNeon ? (anim.playerId === 1 ? '#93c5fd' : '#fca5a5') : '#fef08a'}
+                  strokeOpacity={u < 0.35 ? 0.9 * (1 - u / 0.35) + 0.35 : 0.45}
+                  strokeWidth={u < 0.35 ? 1.8 : 0.8}
+                />
+              </g>
+            );
+          })}
+        </svg>
       )}
     </div>
   );

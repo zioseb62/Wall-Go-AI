@@ -1,6 +1,28 @@
 
-import { Point, Player, PlayerId, Wall, BoardTheme, GameMode, Language } from '../types';
+import { Point, Player, PlayerId, Wall, BoardTheme, GameMode, Language, WallGoVersion, WallGoPieceType } from '../types';
 import { GRID_SIZE, PLAYER_COLORS } from '../constants';
+
+export const isHexDominioTheme = (theme: BoardTheme): boolean => {
+  return theme === 'islands' || theme === 'desert';
+};
+
+export const getNextWallGoV2PieceType = (playerPositions: Point[], totalPlayers: number): WallGoPieceType => {
+  const roundCount = playerPositions.filter(p => p.pieceType === 'round').length;
+  const squareCount = playerPositions.filter(p => p.pieceType === 'square').length;
+  if (totalPlayers === 2) {
+    // 2P: 2 Round + 2 Square (on neon 7x7, the 2 Round pieces are pre-placed so setup places 2 Square pieces)
+    return roundCount < 2 ? 'round' : 'square';
+  }
+  // 3P/4P: 1 Square + 1 Round
+  return squareCount < 1 ? 'square' : 'round';
+};
+
+export interface WallGoV2BreakMove {
+  r: number;
+  c: number;
+  wallToBreak: { r1: number; c1: number; r2: number; c2: number };
+  pathVia?: Point;
+}
 
 export const serializeWall = (r1: number, c1: number, r2: number, c2: number): string => {
   const p1 = `${r1},${c1}`;
@@ -191,7 +213,16 @@ export const getNeighbors = (r: number, c: number, theme: BoardTheme): number[][
   }
 };
 
-export const getReachableCells = (start: Point, walls: Wall[], players: Player[], maxDist: number, theme: BoardTheme, gameMode?: GameMode, shobuPassiveMove?: {r: number, c: number, dr: number, dc: number, steps: number, boardColor: string}): Point[] => {
+export const getReachableCells = (
+  start: Point,
+  walls: Wall[],
+  players: Player[],
+  maxDist: number,
+  theme: BoardTheme,
+  gameMode?: GameMode,
+  shobuPassiveMove?: { r: number, c: number, dr: number, dc: number, steps: number, boardColor: string },
+  wallGoOptions?: { wallGoVersion?: WallGoVersion; pieceType?: WallGoPieceType }
+): Point[] => {
   const occupiedByOthers = new Set<string>();
   const startKey = `${start.r},${start.c}`;
   players.forEach(p => {
@@ -357,6 +388,73 @@ export const getReachableCells = (start: Point, walls: Wall[], players: Player[]
     return reachable;
   }
 
+  const isWallGoV2 = gameMode === 'dominio' && wallGoOptions?.wallGoVersion === 'v2';
+
+  if (isWallGoV2 && !isHexDominioTheme(theme)) {
+    const pieceType: WallGoPieceType = wallGoOptions?.pieceType || start.pieceType || 'round';
+    const reachable: Point[] = [];
+    const seen = new Set<string>();
+    const orthDirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+
+    if (pieceType === 'square') {
+      // Square (■): 1 or 2 cells in a straight orthogonal line (no 90° turn, no 0-move)
+      for (const [dr, dc] of orthDirs) {
+        const r1 = start.r + dr;
+        const c1 = start.c + dc;
+        if (!isValidCell(r1, c1, theme)) continue;
+        if (hasWall(walls, start.r, start.c, r1, c1)) continue;
+        const k1 = `${r1},${c1}`;
+        if (occupiedByOthers.has(k1)) continue;
+        if (!seen.has(k1)) {
+          seen.add(k1);
+          reachable.push({ r: r1, c: c1 });
+        }
+        if (maxDist >= 2) {
+          const r2 = r1 + dr;
+          const c2 = c1 + dc;
+          if (!isValidCell(r2, c2, theme)) continue;
+          if (hasWall(walls, r1, c1, r2, c2)) continue;
+          const k2 = `${r2},${c2}`;
+          if (occupiedByOthers.has(k2)) continue;
+          if (!seen.has(k2)) {
+            seen.add(k2);
+            reachable.push({ r: r2, c: c2 });
+          }
+        }
+      }
+    } else {
+      // Round (●): 1 orthogonal cell, with optional 90° turn for a 2nd step (cannot move 2 cells straight, no 0-move)
+      for (const [dr, dc] of orthDirs) {
+        const r1 = start.r + dr;
+        const c1 = start.c + dc;
+        if (!isValidCell(r1, c1, theme)) continue;
+        if (hasWall(walls, start.r, start.c, r1, c1)) continue;
+        const k1 = `${r1},${c1}`;
+        if (occupiedByOthers.has(k1)) continue;
+        if (!seen.has(k1)) {
+          seen.add(k1);
+          reachable.push({ r: r1, c: c1 });
+        }
+        if (maxDist >= 2) {
+          const perpDirs = dr !== 0 ? [[0, -1], [0, 1]] : [[-1, 0], [1, 0]];
+          for (const [pr, pc] of perpDirs) {
+            const r2 = r1 + pr;
+            const c2 = c1 + pc;
+            if (!isValidCell(r2, c2, theme)) continue;
+            if (hasWall(walls, r1, c1, r2, c2)) continue;
+            const k2 = `${r2},${c2}`;
+            if (occupiedByOthers.has(k2)) continue;
+            if (!seen.has(k2)) {
+              seen.add(k2);
+              reachable.push({ r: r2, c: c2 });
+            }
+          }
+        }
+      }
+    }
+    return reachable;
+  }
+
   const reachable: Point[] = [];
   const queue: { pos: Point; dist: number }[] = [{ pos: start, dist: 0 }];
   const visited = new Set<string>();
@@ -369,8 +467,8 @@ export const getReachableCells = (start: Point, walls: Wall[], players: Player[]
     // Non possiamo terminare il movimento sopra un'altra pedina
     if (dist > 0 && !occupiedByOthers.has(posKey)) {
       reachable.push(pos);
-    } else if (dist === 0) {
-      reachable.push(pos); // La cella di partenza è mostrata ma generalmente non ci clicchi
+    } else if (dist === 0 && !isWallGoV2) {
+      reachable.push(pos); // In Wall Go I la cella di partenza è ammessa; in Wall Go II è vietato restare fermi
     }
 
     if (dist >= maxDist) continue;
@@ -391,6 +489,123 @@ export const getReachableCells = (start: Point, walls: Wall[], players: Player[]
     }
   }
   return reachable;
+};
+
+export const getWallGoV2BreakableMoves = (
+  start: Point,
+  walls: Wall[],
+  players: Player[],
+  theme: BoardTheme,
+  pieceTypeOverride?: WallGoPieceType
+): WallGoV2BreakMove[] => {
+  const pieceType: WallGoPieceType = pieceTypeOverride || start.pieceType || 'round';
+  const normalReachable = getReachableCells(start, walls, players, 2, theme, 'dominio', undefined, {
+    wallGoVersion: 'v2',
+    pieceType,
+  });
+  const normalSet = new Set(normalReachable.map(p => `${p.r},${p.c}`));
+  const startKey = `${start.r},${start.c}`;
+
+  const occupiedByOthers = new Set<string>();
+  players.forEach(p => {
+    p.positions.forEach(pos => {
+      const k = `${pos.r},${pos.c}`;
+      if (k !== startKey) occupiedByOthers.add(k);
+    });
+  });
+
+  const results: WallGoV2BreakMove[] = [];
+  const seenDest = new Set<string>();
+
+  const tryAdd = (r: number, c: number, wallToBreak: { r1: number; c1: number; r2: number; c2: number }, pathVia?: Point) => {
+    const destKey = `${r},${c}`;
+    if (destKey === startKey || normalSet.has(destKey) || seenDest.has(destKey)) return;
+    seenDest.add(destKey);
+    results.push({ r, c, wallToBreak, pathVia });
+  };
+
+  if (!isHexDominioTheme(theme)) {
+    const orthDirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+    if (pieceType === 'square') {
+      for (const [dr, dc] of orthDirs) {
+        const r1 = start.r + dr;
+        const c1 = start.c + dc;
+        if (!isValidCell(r1, c1, theme)) continue;
+        const k1 = `${r1},${c1}`;
+        if (occupiedByOthers.has(k1)) continue;
+        const w1 = hasWall(walls, start.r, start.c, r1, c1);
+        if (w1) {
+          tryAdd(r1, c1, { r1: start.r, c1: start.c, r2: r1, c2: c1 });
+        }
+        const r2 = r1 + dr;
+        const c2 = c1 + dc;
+        if (!isValidCell(r2, c2, theme)) continue;
+        const k2 = `${r2},${c2}`;
+        if (occupiedByOthers.has(k2)) continue;
+        const w2 = hasWall(walls, r1, c1, r2, c2);
+        if (w1 !== w2) {
+          const wallToBreak = w1
+            ? { r1: start.r, c1: start.c, r2: r1, c2: c1 }
+            : { r1, c1, r2, c2 };
+          tryAdd(r2, c2, wallToBreak, { r: r1, c: c1 });
+        }
+      }
+    } else {
+      for (const [dr, dc] of orthDirs) {
+        const r1 = start.r + dr;
+        const c1 = start.c + dc;
+        if (!isValidCell(r1, c1, theme)) continue;
+        const k1 = `${r1},${c1}`;
+        if (occupiedByOthers.has(k1)) continue;
+        const w1 = hasWall(walls, start.r, start.c, r1, c1);
+        if (w1) {
+          tryAdd(r1, c1, { r1: start.r, c1: start.c, r2: r1, c2: c1 });
+        }
+        const perpDirs = dr !== 0 ? [[0, -1], [0, 1]] : [[-1, 0], [1, 0]];
+        for (const [pr, pc] of perpDirs) {
+          const r2 = r1 + pr;
+          const c2 = c1 + pc;
+          if (!isValidCell(r2, c2, theme)) continue;
+          const k2 = `${r2},${c2}`;
+          if (occupiedByOthers.has(k2)) continue;
+          const w2 = hasWall(walls, r1, c1, r2, c2);
+          if (w1 !== w2) {
+            const wallToBreak = w1
+              ? { r1: start.r, c1: start.c, r2: r1, c2: c1 }
+              : { r1, c1, r2, c2 };
+            tryAdd(r2, c2, wallToBreak, { r: r1, c: c1 });
+          }
+        }
+      }
+    }
+  } else {
+    // Hex map fallback: 1 or 2 hex steps crossing exactly 1 existing wall
+    const n1List = getNeighbors(start.r, start.c, theme);
+    for (const [r1, c1] of n1List) {
+      if (!isValidCell(r1, c1, theme)) continue;
+      const k1 = `${r1},${c1}`;
+      if (occupiedByOthers.has(k1)) continue;
+      const w1 = hasWall(walls, start.r, start.c, r1, c1);
+      if (w1) {
+        tryAdd(r1, c1, { r1: start.r, c1: start.c, r2: r1, c2: c1 });
+      }
+      const n2List = getNeighbors(r1, c1, theme);
+      for (const [r2, c2] of n2List) {
+        if (!isValidCell(r2, c2, theme)) continue;
+        const k2 = `${r2},${c2}`;
+        if (k2 === startKey || occupiedByOthers.has(k2)) continue;
+        const w2 = hasWall(walls, r1, c1, r2, c2);
+        if (w1 !== w2) {
+          const wallToBreak = w1
+            ? { r1: start.r, c1: start.c, r2: r1, c2: c1 }
+            : { r1, c1, r2, c2 };
+          tryAdd(r2, c2, wallToBreak, { r: r1, c: c1 });
+        }
+      }
+    }
+  }
+
+  return results;
 };
 
 export const findPath = (start: Point, end: Point, walls: Wall[], players: Player[], maxDist: number, theme: BoardTheme): Point[] | null => {
@@ -484,7 +699,14 @@ export const sanitizeDominioTheme = (theme?: BoardTheme | string | null): BoardT
   return 'neon';
 };
 
-export const canPhysicallyMove = (player: Player, walls: Wall[], allPlayers: Player[], theme: BoardTheme, gameMode?: GameMode): boolean => {
+export const canPhysicallyMove = (
+  player: Player,
+  walls: Wall[],
+  allPlayers: Player[],
+  theme: BoardTheme,
+  gameMode?: GameMode,
+  wallGoVersion?: WallGoVersion
+): boolean => {
   if (theme === 'hex' || theme === 'orbito' || theme === 'abalone' || theme === 'pente' || theme === 'yinsh' || theme.startsWith('baduk') || gameMode === 'orbito' || gameMode === 'abalone' || gameMode === 'pente' || gameMode === 'yinsh' || gameMode === 'baduk') return true;
   if (theme === 'domineering' || gameMode === 'domineering') {
     const isV = player.id === 1; // ID 1 is vertical (first player), ID 2 is horizontal
@@ -557,22 +779,148 @@ export const canPhysicallyMove = (player: Player, walls: Wall[], allPlayers: Pla
 
   const isAmazons = gameMode === 'amazons' || theme.startsWith('amazons');
   const isCorsa = gameMode === 'corsa' || (gameMode === undefined && theme === 'corsa' && allPlayers.every(p => p.positions.length <= 1));
+  const isWallGoV2 = gameMode === 'dominio' && wallGoVersion === 'v2';
 
   return player.positions.some(pos => {
-    const reachable = getReachableCells(pos, walls, allPlayers, isAmazons ? Infinity : 2, theme, gameMode, undefined);
-    if (isAmazons || isCorsa) {
+    const reachable = getReachableCells(
+      pos,
+      walls,
+      allPlayers,
+      isAmazons ? Infinity : 2,
+      theme,
+      gameMode,
+      undefined,
+      isWallGoV2 ? { wallGoVersion: 'v2', pieceType: pos.pieceType } : undefined
+    );
+    if (isAmazons || isCorsa || isWallGoV2) {
       return reachable.length > 0;
     }
-    // In Wall Go (dominio), reachable always includes the starting cell (dist === 0).
+    // In Wall Go I (dominio v1), reachable always includes the starting cell (dist === 0).
     // A pawn can physically act if it can move to another cell (reachable.length > 1)
     // OR stay in its current cell and place a wall on at least one free edge.
     return reachable.length > 1 || getWallOptions(pos, walls, theme, allPlayers, gameMode).length > 0;
   });
 };
 
-export const canPlayerMove = (player: Player, walls: Wall[], allPlayers: Player[], theme: BoardTheme, gameMode?: GameMode): boolean => {
+export const canPlayerMove = (
+  player: Player,
+  walls: Wall[],
+  allPlayers: Player[],
+  theme: BoardTheme,
+  gameMode?: GameMode,
+  wallGoVersion?: WallGoVersion
+): boolean => {
+  if (gameMode === 'dominio' && wallGoVersion === 'v2') {
+    if (canPhysicallyMove(player, walls, allPlayers, theme, gameMode, 'v2')) return true;
+    if (player.hasWallbreaker) {
+      return player.positions.some(pos => getWallGoV2BreakableMoves(pos, walls, allPlayers, theme, pos.pieceType).length > 0);
+    }
+    return false;
+  }
   if (player.hasWallbreaker) return true;
-  return canPhysicallyMove(player, walls, allPlayers, theme, gameMode);
+  return canPhysicallyMove(player, walls, allPlayers, theme, gameMode, wallGoVersion);
+};
+
+export const autoSealLockedWallGoV2Regions = (
+  walls: Wall[],
+  players: Player[],
+  theme: BoardTheme
+): { walls: Wall[]; sealedCount: number } => {
+  if (theme === 'hex' || theme.startsWith('baduk')) {
+    return { walls, sealedCount: 0 };
+  }
+
+  const pieceMap = new Map<string, { player: Player; pos: Point }>();
+  players.forEach(p => {
+    p.positions.forEach(pos => {
+      pieceMap.set(`${pos.r},${pos.c}`, { player: p, pos });
+    });
+  });
+
+  const visited = new Set<string>();
+  const existingWallIds = new Set<string>(walls.map(w => w.id));
+  const virtualWallsToAdd: Wall[] = [];
+
+  for (let r = 0; r < GRID_SIZE; r++) {
+    for (let c = 0; c < GRID_SIZE; c++) {
+      if (!isValidCell(r, c, theme)) continue;
+      const startKey = `${r},${c}`;
+      if (visited.has(startKey)) continue;
+
+      const regionCells: Point[] = [{ r, c }];
+      const regionKeySet = new Set<string>([startKey]);
+      visited.add(startKey);
+
+      const playersInRegion = new Set<PlayerId>();
+      const piecesInRegion: { player: Player; pos: Point }[] = [];
+      let head = 0;
+
+      while (head < regionCells.length) {
+        const curr = regionCells[head++];
+        const currKey = `${curr.r},${curr.c}`;
+        const occ = pieceMap.get(currKey);
+        if (occ) {
+          playersInRegion.add(occ.player.id);
+          piecesInRegion.push(occ);
+        }
+
+        const neighbors = getNeighbors(curr.r, curr.c, theme);
+        for (const [nr, nc] of neighbors) {
+          if (!isValidCell(nr, nc, theme)) continue;
+          if (hasWall(walls, curr.r, curr.c, nr, nc)) continue;
+          const nKey = `${nr},${nc}`;
+          if (!regionKeySet.has(nKey)) {
+            regionKeySet.add(nKey);
+            visited.add(nKey);
+            regionCells.push({ r: nr, c: nc });
+          }
+        }
+      }
+
+      // Contested region with 0 empty cells (every cell occupied => no piece inside can legally move in Wall Go II)
+      if (playersInRegion.size > 1 && regionCells.length === piecesInRegion.length) {
+        // Check if any trapped piece inside can still escape using an unused Wall Go II Wallbreaker
+        const canBreakOut = piecesInRegion.some(
+          ({ player, pos }) =>
+            player.hasWallbreaker &&
+            getWallGoV2BreakableMoves(pos, walls, players, theme, pos.pieceType).length > 0
+        );
+
+        if (!canBreakOut) {
+          // Insert automatic virtual separating walls between every pair of adjacent opposing pieces
+          for (const cell of regionCells) {
+            const uKey = `${cell.r},${cell.c}`;
+            const uOwner = pieceMap.get(uKey)?.player.id;
+            if (uOwner === undefined) continue;
+            const neighbors = getNeighbors(cell.r, cell.c, theme);
+            for (const [nr, nc] of neighbors) {
+              const vKey = `${nr},${nc}`;
+              if (!regionKeySet.has(vKey)) continue;
+              const vOwner = pieceMap.get(vKey)?.player.id;
+              if (vOwner === undefined || vOwner === uOwner) continue;
+              const wId = serializeWall(cell.r, cell.c, nr, nc);
+              if (!existingWallIds.has(wId)) {
+                existingWallIds.add(wId);
+                virtualWallsToAdd.push({
+                  id: wId,
+                  ownerId: uOwner,
+                  isVirtual: true,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (virtualWallsToAdd.length === 0) {
+    return { walls, sealedCount: 0 };
+  }
+  return {
+    walls: [...walls, ...virtualWallsToAdd],
+    sealedCount: virtualWallsToAdd.length,
+  };
 };
 
 export const calculateTerritory = (
@@ -583,6 +931,7 @@ export const calculateTerritory = (
   gameMode?: GameMode
 ) => {
   const scores = {} as Record<PlayerId, number>;
+  const maxRegionScores = {} as Record<PlayerId, number>;
   const enclosed = {} as Record<PlayerId, boolean>;
   const territoryMap: Record<string, PlayerId> = {};
   
@@ -592,6 +941,7 @@ export const calculateTerritory = (
   if (isActualCorsa) {
     return {
       scores: { 1: 0, 2: 0, 3: 0, 4: 0 } as Record<PlayerId, number>,
+      maxRegionScores: { 1: 0, 2: 0, 3: 0, 4: 0 } as Record<PlayerId, number>,
       enclosed: { 1: false, 2: false, 3: false, 4: false } as Record<PlayerId, boolean>,
       territoryMap: {} as Record<string, PlayerId>,
       isSettled: false,
@@ -605,6 +955,7 @@ export const calculateTerritory = (
 
   const boardVisited = new Set<string>();
   const playerScores: Record<PlayerId, number> = { 1: 0, 2: 0, 3: 0, 4: 0 };
+  const playerMaxRegion: Record<PlayerId, number> = { 1: 0, 2: 0, 3: 0, 4: 0 };
   const playerEnclosed: Record<PlayerId, boolean> = { 1: true, 2: true, 3: true, 4: true };
   let isSettled = true;
 
@@ -617,6 +968,7 @@ export const calculateTerritory = (
       }
     });
     playerScores[p.id] = 0;
+    playerMaxRegion[p.id] = 0;
     playerEnclosed[p.id] = true;
   });
 
@@ -725,6 +1077,9 @@ export const calculateTerritory = (
         if (playersInRegion.size === 1) {
           const ownerId = Array.from(playersInRegion)[0];
           playerScores[ownerId] += regionCells.size;
+          if (regionCells.size > playerMaxRegion[ownerId]) {
+            playerMaxRegion[ownerId] = regionCells.size;
+          }
           regionCells.forEach(cellKey => {
             territoryMap[cellKey] = ownerId;
           });
@@ -743,6 +1098,7 @@ export const calculateTerritory = (
 
   players.forEach(p => {
     scores[p.id] = playerScores[p.id];
+    maxRegionScores[p.id] = playerMaxRegion[p.id];
     enclosed[p.id] = playerEnclosed[p.id];
   });
 
@@ -794,7 +1150,7 @@ export const calculateTerritory = (
     else if (checkWin(2)) hexWinner = 2;
   }
 
-  return { scores, enclosed, territoryMap, isSettled, hexWinner };
+  return { scores, maxRegionScores, enclosed, territoryMap, isSettled, hexWinner };
 };
 
 export const getWallOptions = (pos: Point, walls: Wall[], theme: BoardTheme, players: Player[] = [], gameMode?: GameMode): Point[] => {

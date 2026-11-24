@@ -37,6 +37,26 @@ export const historyData: Record<string, Partial<Record<Language, React.ReactNod
             Wall Go AI ne raccoglie l'eredità: un'arena senza dadi né fortuna, dove la vittoria appartiene unicamente a chi sa vedere il confine prima che venga tracciato.
           </p>
         </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-emerald-500/20">
+          <h3 className="text-sm font-black text-emerald-400 uppercase mb-2 tracking-wider">4. Wall Go II ("The Devil's Plan" — Stagione 3)</h3>
+          <p className="text-sm font-bold text-slate-300 leading-relaxed mb-3">
+            Con la terza stagione di <em>The Devil's Plan</em> (<em>Dead Again</em>), il gioco si è evoluto nella spettacolare variante <span className="text-white">Wall Go II</span>, pensata per spezzare le aperture simmetriche e alzare ulteriormente la profondità tattica.
+          </p>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-2.5">
+            <li>
+              <span className="text-white">Pedine Asimmetriche (■ vs ●):</span> Le pedine <span className="text-white">Quadrate (■)</span> avanzano di 1 o 2 caselle solo in linea retta (senza svoltare), mentre le pedine <span className="text-white">Rotonde (●)</span> si muovono di 1 passo ortogonale con la possibilità di svoltare a 90° per un secondo passo (ma mai 2 passi dritti).
+            </li>
+            <li>
+              <span className="text-white">Movimento Obbligatorio:</span> Non è più consentito restare fermi sul posto (mossa 0) per piazzare muri in difesa passiva: ogni turno impone di muovere realmente una pedina.
+            </li>
+            <li>
+              <span className="text-white">Wallbreaker sul Percorso:</span> Il martello monouso può abbattere un muro direttamente lungo la traiettoria della pedina mentre la si muove, aprendo irruzioni a sorpresa nei territori avversari.
+            </li>
+            <li>
+              <span className="text-white">Spareggio "Stanza più Grande":</span> In caso di parità nel punteggio totale, vince chi ha recintato il singolo territorio contiguo più vasto.
+            </li>
+          </ul>
+        </div>
       </div>
     ),
     en: (
@@ -72,6 +92,26 @@ export const historyData: Record<string, Partial<Record<Language, React.ReactNod
           <p className="text-sm font-bold text-slate-300 leading-relaxed">
             Wall Go AI carries forward that ethos: no dice, zero RNG, where triumph rewards those who perceive the territorial boundary before the final wall falls into place.
           </p>
+        </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-emerald-500/20">
+          <h3 className="text-sm font-black text-emerald-400 uppercase mb-2 tracking-wider">4. Wall Go II ("The Devil's Plan" — Season 3)</h3>
+          <p className="text-sm font-bold text-slate-300 leading-relaxed mb-3">
+            In Season 3 of <em>The Devil's Plan</em> (<em>Dead Again</em>), the format evolved into <span className="text-white">Wall Go II</span>, engineered to break symmetrical openings and dramatically raise tactical sharpness.
+          </p>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-2.5">
+            <li>
+              <span className="text-white">Asymmetric Pieces (■ vs ●):</span> <span className="text-white">Square (■)</span> pieces dash 1 or 2 cells in a straight orthogonal line (no turns), whereas <span className="text-white">Round (●)</span> pieces step 1 cell orthogonally with an optional 90° turn for a 2nd step (never 2 cells straight).
+            </li>
+            <li>
+              <span className="text-white">Mandatory Movement:</span> Staying put (0-move) to wall passively is forbidden — every turn demands committing to a real move.
+            </li>
+            <li>
+              <span className="text-white">Path-Based Wallbreaker:</span> The single-use hammer can smash an existing wall directly along a piece's movement path, enabling dramatic breaches into rival strongholds.
+            </li>
+            <li>
+              <span className="text-white">Largest Room Tie-Breaker:</span> If total territory scores end tied, victory goes to the player holding the single largest contiguous enclosed area.
+            </li>
+          </ul>
         </div>
       </div>
     ),
@@ -109,6 +149,26 @@ export const historyData: Record<string, Partial<Record<Language, React.ReactNod
             Wall Go AI recoge ese legado: sin dados ni azar, la victoria corona a quien visualiza el perímetro antes de que se coloque la última barrera.
           </p>
         </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-emerald-500/20">
+          <h3 className="text-sm font-black text-emerald-400 uppercase mb-2 tracking-wider">4. Wall Go II ("The Devil's Plan" — Temporada 3)</h3>
+          <p className="text-sm font-bold text-slate-300 leading-relaxed mb-3">
+            Con la tercera temporada de <em>The Devil's Plan</em> (<em>Dead Again</em>), el juego evolucionó hacia <span className="text-white">Wall Go II</span>, diseñado para romper aperturas simétricas y multiplicar la tensión táctica.
+          </p>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-2.5">
+            <li>
+              <span className="text-white">Piezas Asimétricas (■ vs ●):</span> Las piezas <span className="text-white">Cuadradas (■)</span> avanzan 1 o 2 casillas solo en línea recta (sin girar), mientras que las <span className="text-white">Redondas (●)</span> avanzan 1 paso ortogonal pudiendo girar 90° en un segundo paso (nunca 2 pasos rectos).
+            </li>
+            <li>
+              <span className="text-white">Movimiento Obligatorio:</span> Quedarse quieto en la misma casilla (movimiento 0) queda prohibido: en cada turno debes mover obligatoriamente una pieza.
+            </li>
+            <li>
+              <span className="text-white">Wallbreaker en Ruta:</span> El martillo de un solo uso puede derribar un muro directamente a lo largo del recorrido de tu pieza, abriendo brechas sorpresa en el territorio rival.
+            </li>
+            <li>
+              <span className="text-white">Desempate por Sala Mayor:</span> En caso de empate en puntos totales, gana quien haya cercado la mayor zona continua individual.
+            </li>
+          </ul>
+        </div>
       </div>
     ),
     fr: (
@@ -145,6 +205,26 @@ export const historyData: Record<string, Partial<Record<Language, React.ReactNod
             Wall Go AI en perpétue l'esprit : sans chance ni dés, la victoire appartient à celui qui perçoit le tracé avant la pose de l'ultime rempart.
           </p>
         </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-emerald-500/20">
+          <h3 className="text-sm font-black text-emerald-400 uppercase mb-2 tracking-wider">4. Wall Go II ("The Devil's Plan" — Saison 3)</h3>
+          <p className="text-sm font-bold text-slate-300 leading-relaxed mb-3">
+            Avec la saison 3 de <em>The Devil's Plan</em> (<em>Dead Again</em>), le duel a évolué en <span className="text-white">Wall Go II</span>, pensé pour briser les ouvertures symétriques et intensifier la profondeur tactique.
+          </p>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-2.5">
+            <li>
+              <span className="text-white">Pions Asymétriques (■ vs ●) :</span> Les pions <span className="text-white">Carrés (■)</span> avancent de 1 ou 2 cases uniquement en ligne droite (sans virage), tandis que les pions <span className="text-white">Ronds (●)</span> font 1 pas orthogonal avec virage optionnel à 90° pour un 2e pas (jamais 2 pas tout droit).
+            </li>
+            <li>
+              <span className="text-white">Mouvement Obligatoire :</span> Rester sur place (mouvement 0) est interdit — chaque tour impose un déplacement réel.
+            </li>
+            <li>
+              <span className="text-white">Wallbreaker sur le Trajet :</span> Le marteau à usage unique peut briser un mur directement sur la trajectoire du pion, permettant des percées fulgurantes dans les zones adverses.
+            </li>
+            <li>
+              <span className="text-white">Départage « Plus Grande Salle » :</span> En cas d'égalité au score total, la victoire revient au joueur possédant le plus vaste territoire contigu unique.
+            </li>
+          </ul>
+        </div>
       </div>
     ),
     de: (
@@ -180,6 +260,26 @@ export const historyData: Record<string, Partial<Record<Language, React.ReactNod
           <p className="text-sm font-bold text-slate-300 leading-relaxed">
             Wall Go AI führt dieses Erbe fort: frei von Würfeln, triumphiert, wer die Grenze sieht, bevor sie gebaut wird.
           </p>
+        </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-emerald-500/20">
+          <h3 className="text-sm font-black text-emerald-400 uppercase mb-2 tracking-wider">4. Wall Go II („The Devil's Plan“ — Staffel 3)</h3>
+          <p className="text-sm font-bold text-slate-300 leading-relaxed mb-3">
+            In Staffel 3 von <em>The Devil's Plan</em> (<em>Dead Again</em>) entwickelte sich der Klassiker zu <span className="text-white">Wall Go II</span> weiter, um symmetrische Eröffnungen aufzubrechen und die taktische Schärfe zu erhöhen.
+          </p>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-2.5">
+            <li>
+              <span className="text-white">Asymmetrische Figuren (■ vs ●):</span> <span className="text-white">Quadratische (■)</span> Figuren ziehen 1 oder 2 Felder streng geradeaus (ohne Abbiegen), während <span className="text-white">Runde (●)</span> Figuren 1 Feld orthogonal ziehen und optional um 90° für einen zweiten Schritt abbiegen (nie 2 Felder geradeaus).
+            </li>
+            <li>
+              <span className="text-white">Zugzwang (Kein Stehenbleiben):</span> Das Verharren auf demselben Feld (0-Zug) ist verboten — in jedem Zug muss eine Figur tatsächlich bewegt werden.
+            </li>
+            <li>
+              <span className="text-white">Pfad-Wallbreaker:</span> Der einmalige Hammer kann eine bestehende Mauer direkt entlang der Zugbahn durchbrechen und überraschende Einbrüche in gegnerische Gebiete ermöglichen.
+            </li>
+            <li>
+              <span className="text-white">Tie-Breaker „Größter Raum“:</span> Bei Punktgleichstand gewinnt der Spieler mit dem größten einzelnen zusammenhängenden umschlossenen Gebiet.
+            </li>
+          </ul>
         </div>
       </div>
     )

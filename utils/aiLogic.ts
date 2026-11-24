@@ -1,7 +1,7 @@
 
 import { Point, PlayerId, Wall, GameState, AIAction, Player, Difficulty } from '../types';
 import { GRID_SIZE, PLAYER_COLORS } from '../constants';
-import { getReachableCells, getWallOptions, calculateTerritory, serializeWall, hasWall, getWallBetween, removeWall, getNeighbors, isValidCell, isValidFugaWall, getAbalonePossibleMoves, getAbaloneUV, AbaloneMove } from './gameLogic';
+import { getReachableCells, getWallGoV2BreakableMoves, autoSealLockedWallGoV2Regions, getWallOptions, calculateTerritory, serializeWall, hasWall, getWallBetween, removeWall, getNeighbors, isValidCell, isValidFugaWall, getAbalonePossibleMoves, getAbaloneUV, AbaloneMove } from './gameLogic';
 
 const getDistancesMap = (start: Point, walls: Wall[], theme: any): number[][] => {
   // Using 'any' for theme temporarily to match import, or properly GameState['boardTheme']
@@ -30,6 +30,15 @@ const getDistancesMap = (start: Point, walls: Wall[], theme: any): number[][] =>
 // --- FAST QUORIDOR (CORSA) BITMASK & ALPHA-BETA ENGINE FOR 'ESTREMA' (DIFFICILE) ---
 const CORSA_WALL_VALUES = [0, 780, 1500, 2160, 2780, 3380, 3960, 4520, 5060, 5580, 6080];
 const corsaBfsQueue = new Int16Array(81);
+const corsaShortVisited = new Uint8Array(81);
+const corsaShortDists = new Int16Array(81);
+
+interface CorsaHistoryEntry {
+  recentPositions: number[];
+  wallsLen: number;
+  lastTurnCount: number;
+}
+const corsaAiMoveHistory = new Map<string, CorsaHistoryEntry>();
 
 interface CorsaPathAnalysis {
   dist: Int16Array;
@@ -37,6 +46,7 @@ interface CorsaPathAnalysis {
   optimalExits: number;
   mustBacktrack: boolean;
   corridorBranches: number;
+  chokeMargin: number;
 }
 
 const buildCorsaEdgesMask = (walls: Wall[]): Uint8Array => {
@@ -114,17 +124,16 @@ const computeCorsaShortestDistFast = (posIdx: number, playerId: PlayerId, edges:
   if ((playerId === 1 && r0 === 0) || (playerId === 2 && r0 === 8) || (playerId === 3 && c0 === 8) || (playerId === 4 && c0 === 0)) {
     return 0;
   }
-  const visited = new Uint8Array(81);
-  const dists = new Int16Array(81);
+  corsaShortVisited.fill(0);
   let head = 0;
   let tail = 0;
   corsaBfsQueue[tail++] = posIdx;
-  visited[posIdx] = 1;
-  dists[posIdx] = 0;
+  corsaShortVisited[posIdx] = 1;
+  corsaShortDists[posIdx] = 0;
 
   while (head < tail) {
     const curr = corsaBfsQueue[head++];
-    const d = dists[curr] + 1;
+    const d = corsaShortDists[curr] + 1;
     const cr = Math.floor(curr / 9);
     const cc = curr % 9;
     const e = edges[curr];
@@ -132,40 +141,40 @@ const computeCorsaShortestDistFast = (posIdx: number, playerId: PlayerId, edges:
     // North
     if (cr > 0 && (e & 1) === 0) {
       const next = curr - 9;
-      if (!visited[next]) {
+      if (!corsaShortVisited[next]) {
         if (playerId === 1 && cr - 1 === 0) return d;
-        visited[next] = 1;
-        dists[next] = d;
+        corsaShortVisited[next] = 1;
+        corsaShortDists[next] = d;
         corsaBfsQueue[tail++] = next;
       }
     }
     // South
     if (cr < 8 && (e & 2) === 0) {
       const next = curr + 9;
-      if (!visited[next]) {
+      if (!corsaShortVisited[next]) {
         if (playerId === 2 && cr + 1 === 8) return d;
-        visited[next] = 1;
-        dists[next] = d;
+        corsaShortVisited[next] = 1;
+        corsaShortDists[next] = d;
         corsaBfsQueue[tail++] = next;
       }
     }
     // West
     if (cc > 0 && (e & 4) === 0) {
       const next = curr - 1;
-      if (!visited[next]) {
+      if (!corsaShortVisited[next]) {
         if (playerId === 4 && cc - 1 === 0) return d;
-        visited[next] = 1;
-        dists[next] = d;
+        corsaShortVisited[next] = 1;
+        corsaShortDists[next] = d;
         corsaBfsQueue[tail++] = next;
       }
     }
     // East
     if (cc < 8 && (e & 8) === 0) {
       const next = curr + 1;
-      if (!visited[next]) {
+      if (!corsaShortVisited[next]) {
         if (playerId === 3 && cc + 1 === 8) return d;
-        visited[next] = 1;
-        dists[next] = d;
+        corsaShortVisited[next] = 1;
+        corsaShortDists[next] = d;
         corsaBfsQueue[tail++] = next;
       }
     }
@@ -173,7 +182,12 @@ const computeCorsaShortestDistFast = (posIdx: number, playerId: PlayerId, edges:
   return 999;
 };
 
-const analyzeCorsaPlayerPath = (posIdx: number, playerId: PlayerId, edges: Uint8Array): CorsaPathAnalysis => {
+const analyzeCorsaPlayerPath = (
+  posIdx: number,
+  playerId: PlayerId,
+  edges: Uint8Array,
+  withBranches: boolean = true
+): CorsaPathAnalysis => {
   const dist = new Int16Array(81);
   dist.fill(999);
   let head = 0;
@@ -212,7 +226,7 @@ const analyzeCorsaPlayerPath = (posIdx: number, playerId: PlayerId, edges: Uint8
 
   const shortestDist = dist[posIdx];
   if (shortestDist === 0 || shortestDist >= 999) {
-    return { dist, shortestDist, optimalExits: 0, mustBacktrack: false, corridorBranches: 0 };
+    return { dist, shortestDist, optimalExits: 0, mustBacktrack: false, corridorBranches: 0, chokeMargin: 0 };
   }
 
   const pr = Math.floor(posIdx / 9);
@@ -220,9 +234,18 @@ const analyzeCorsaPlayerPath = (posIdx: number, playerId: PlayerId, edges: Uint8
   const pe = edges[posIdx];
   let optimalExits = 0;
   let hasForwardOrSideExit = false;
+  let bestNeighborDist = 999;
+  let secondBestNeighborDist = 999;
 
   const checkExit = (nIdx: number, dr: number, dc: number) => {
-    if (dist[nIdx] === shortestDist - 1) {
+    const nd = dist[nIdx];
+    if (nd < bestNeighborDist) {
+      secondBestNeighborDist = bestNeighborDist;
+      bestNeighborDist = nd;
+    } else if (nd < secondBestNeighborDist) {
+      secondBestNeighborDist = nd;
+    }
+    if (nd === shortestDist - 1) {
       optimalExits++;
       const isBackward =
         (playerId === 1 && dr > 0) ||
@@ -239,9 +262,16 @@ const analyzeCorsaPlayerPath = (posIdx: number, playerId: PlayerId, edges: Uint8
   if (pc < 8 && (pe & 8) === 0) checkExit(posIdx + 1, 0, 1);
 
   const mustBacktrack = optimalExits > 0 && !hasForwardOrSideExit;
+  const chokeMargin =
+    optimalExits === 1 && bestNeighborDist < 999
+      ? Math.min(4, Math.max(0, secondBestNeighborDist - bestNeighborDist - 1))
+      : 0;
 
   // Trace up to 3 steps along shortest paths to measure corridor width/branching
   let corridorBranches = 0;
+  if (!withBranches) {
+    return { dist, shortestDist, optimalExits, mustBacktrack, corridorBranches: 0, chokeMargin };
+  }
   const seen = new Uint8Array(81);
   let fHead = 0;
   let fTail = 0;
@@ -279,7 +309,7 @@ const analyzeCorsaPlayerPath = (posIdx: number, playerId: PlayerId, edges: Uint8
     }
   }
 
-  return { dist, shortestDist, optimalExits, mustBacktrack, corridorBranches };
+  return { dist, shortestDist, optimalExits, mustBacktrack, corridorBranches, chokeMargin };
 };
 
 const getFastCorsaPawnMoves = (posIdx: number, allPositions: number[], myPlayerIndex: number, edges: Uint8Array): number[] => {
@@ -425,7 +455,11 @@ export const evaluateBoardState = (gameState: GameState, walls: Wall[], playerId
      return score;
   }
 
-  const territory = calculateTerritory(walls, gameState.players, theme);
+  const isWallGoV2 = gameState.gameMode === 'dominio' && gameState.wallGoVersion === 'v2';
+  const effectiveWalls = isWallGoV2
+    ? autoSealLockedWallGoV2Regions(walls, gameState.players, theme).walls
+    : walls;
+  const territory = calculateTerritory(effectiveWalls, gameState.players, theme);
   
   const SCORE_WEIGHT = difficulty === 'estrema' ? 300 : difficulty === 'difficile' ? 150 : 80;
   const MOBILITY_WEIGHT = difficulty === 'estrema' ? 50 : difficulty === 'difficile' ? 25 : 10;
@@ -433,6 +467,14 @@ export const evaluateBoardState = (gameState: GameState, walls: Wall[], playerId
   const CENTER_WEIGHT = difficulty === 'estrema' ? 25 : difficulty === 'difficile' ? 12 : 5;
 
   let score = territory.scores[playerId] * SCORE_WEIGHT;
+
+  if (isWallGoV2) {
+      // Reward building a larger single contiguous enclosed room (Wall Go II tie-breaker)
+      score += (territory.maxRegionScores[playerId] || 0) * (difficulty === 'estrema' ? 40 : 20);
+      opponents.forEach(opp => {
+          score -= (territory.maxRegionScores[opp.id] || 0) * (difficulty === 'estrema' ? 25 : 10);
+      });
+  }
   
   if (difficulty === 'estrema' || difficulty === 'difficile') {
       opponents.forEach(opp => {
@@ -459,7 +501,16 @@ export const evaluateBoardState = (gameState: GameState, walls: Wall[], playerId
   let mobility = 0;
 
   myPlayer.positions.forEach(pos => {
-      mobility += getReachableCells(pos, walls, gameState.players, 3, theme, gameState.gameMode).length;
+      mobility += getReachableCells(
+        pos,
+        walls,
+        gameState.players,
+        isWallGoV2 ? 2 : 3,
+        theme,
+        gameState.gameMode,
+        undefined,
+        isWallGoV2 ? { wallGoVersion: 'v2', pieceType: pos.pieceType } : undefined
+      ).length;
   });
 
   for (let r = 0; r < GRID_SIZE; r++) {
@@ -834,17 +885,67 @@ interface CorsaCandidateWall {
   netDelta: number;
 }
 
-const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId): AIAction | null => {
+const getBestCorsaMoveForAI = (
+  gameState: GameState,
+  aiPlayerId: PlayerId,
+  difficulty: Difficulty
+): AIAction | null => {
   const players = gameState.players;
   const aiIdx = players.findIndex(p => p.id === aiPlayerId);
   if (aiIdx === -1 || players[aiIdx].positions.length === 0) return null;
 
+  const isEstrema = difficulty === 'estrema';
+  const isDifficile = difficulty === 'difficile';
   const startPos = players[aiIdx].positions[0];
+  const myRootPos = startPos.r * 9 + startPos.c;
   const edges = buildCorsaEdgesMask(gameState.walls);
   const playerIds = players.map(p => p.id);
   const positions = players.map(p => (p.positions.length > 0 ? p.positions[0].r * 9 + p.positions[0].c : 40));
   const wallsLeft = players.map(p => p.wallsLeft || 0);
   const numPlayers = players.length;
+
+  // Sliding-window anti-oscillation lookup: discourage revisiting recent cells when walls haven't changed
+  const histKey = `${difficulty}:${numPlayers}:${aiPlayerId}`;
+  const currentTurnCount = gameState.turnCount || 0;
+  const wallsLen = gameState.walls.length;
+  const prevHistory = corsaAiMoveHistory.get(histKey);
+  let activeRecentPositions: number[] = [myRootPos];
+  if (
+    prevHistory &&
+    currentTurnCount > prevHistory.lastTurnCount &&
+    prevHistory.wallsLen === wallsLen &&
+    prevHistory.recentPositions.length > 0 &&
+    prevHistory.recentPositions[prevHistory.recentPositions.length - 1] === myRootPos
+  ) {
+    activeRecentPositions = prevHistory.recentPositions.slice(-6);
+  }
+
+  const countVisitsOnSameWalls = (cellIdx: number): number => {
+    let count = 0;
+    for (let i = 0; i < activeRecentPositions.length; i++) {
+      if (activeRecentPositions[i] === cellIdx) count++;
+    }
+    return count;
+  };
+
+  const recordChosenAction = (action: AIAction | null) => {
+    if (!action) return;
+    if (action.fugaWallTarget) {
+      corsaAiMoveHistory.set(histKey, {
+        recentPositions: [myRootPos],
+        wallsLen: wallsLen + 2,
+        lastTurnCount: currentTurnCount,
+      });
+    } else {
+      const nextPosIdx = action.movePos.r * 9 + action.movePos.c;
+      const nextRecent = [...activeRecentPositions, nextPosIdx].slice(-6);
+      corsaAiMoveHistory.set(histKey, {
+        recentPositions: nextRecent,
+        wallsLen,
+        lastTurnCount: currentTurnCount,
+      });
+    }
+  };
 
   // Identify primary opponent (closest to their goal by true shortest path)
   let primaryOppIdx = (aiIdx + 1) % numPlayers;
@@ -859,9 +960,19 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
   }
 
   const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  const TIME_LIMIT_MS = 110;
+  const SOFT_TIME_LIMIT_MS = isEstrema ? 270 : isDifficile ? 145 : 65;
+  const HARD_D1_LIMIT_MS = 900;
+  let currentTimeBudgetMs = HARD_D1_LIMIT_MS;
   let timeAborted = false;
   let nodeCount = 0;
+
+  const checkTimeLimit = () => {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - startTime > currentTimeBudgetMs) {
+      timeAborted = true;
+    }
+    return timeAborted;
+  };
 
   const allPlayersHavePath = (skipIdx1: number, skipIdx2: number): boolean => {
     for (let i = 0; i < numPlayers; i++) {
@@ -872,19 +983,19 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
   };
 
   const evaluateState = (turnIdx: number, ply: number): number => {
-    const myAnalysis = analyzeCorsaPlayerPath(positions[aiIdx], aiPlayerId, edges);
+    const myAnalysis = analyzeCorsaPlayerPath(positions[aiIdx], aiPlayerId, edges, true);
     if (myAnalysis.shortestDist >= 999) return -9999999;
     if (myAnalysis.shortestDist === 0) return 1000000 - ply * 1000;
 
     // In multiplayer (>2), consider the closest opponent
     let targetOppIdx = primaryOppIdx;
-    let oppAnalysis = analyzeCorsaPlayerPath(positions[targetOppIdx], playerIds[targetOppIdx], edges);
+    let oppAnalysis = analyzeCorsaPlayerPath(positions[targetOppIdx], playerIds[targetOppIdx], edges, true);
     if (oppAnalysis.shortestDist >= 999) return -9999999;
 
     if (numPlayers > 2) {
       for (let i = 0; i < numPlayers; i++) {
         if (i === aiIdx || i === primaryOppIdx) continue;
-        const alt = analyzeCorsaPlayerPath(positions[i], playerIds[i], edges);
+        const alt = analyzeCorsaPlayerPath(positions[i], playerIds[i], edges, true);
         if (alt.shortestDist >= 999) return -9999999;
         if (alt.shortestDist < oppAnalysis.shortestDist) {
           oppAnalysis = alt;
@@ -893,7 +1004,8 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
       }
     }
 
-    if (oppAnalysis.shortestDist === 0) return -1000000 + ply * 1000;
+    // Even if opponent wins within horizon, preserve myShortestDist preference so AI still advances logically
+    if (oppAnalysis.shortestDist === 0) return -1000000 + ply * 1000 - myAnalysis.shortestDist * 40;
 
     // Effective distance accounting for immediate pawn jumps or face-to-face blocks
     let myEffDist = myAnalysis.shortestDist;
@@ -908,9 +1020,9 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
       }
       if (bestMoveDist < 999) {
         if (turnIdx === aiIdx && bestMoveDist + 1 < myEffDist) {
-          myEffDist = bestMoveDist + 1; // Immediate forward jump available on our turn!
+          myEffDist = bestMoveDist + 1;
         } else if (bestMoveDist + 1 > myEffDist) {
-          myEffDist = bestMoveDist + 1; // Blocked by opponent pawn directly in front
+          myEffDist = bestMoveDist + 1;
         }
       }
     }
@@ -924,7 +1036,7 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
       }
       if (bestOppMoveDist < 999) {
         if (turnIdx === targetOppIdx && bestOppMoveDist + 1 < oppEffDist) {
-          oppEffDist = bestOppMoveDist + 1; // Opponent has an immediate forward jump on their turn!
+          oppEffDist = bestOppMoveDist + 1;
         } else if (bestOppMoveDist + 1 > oppEffDist) {
           oppEffDist = bestOppMoveDist + 1;
         }
@@ -954,24 +1066,42 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
     // Wall resource conservation vs tactical expenditure
     const myW = Math.min(10, Math.max(0, wallsLeft[aiIdx]));
     const oppW = Math.min(10, Math.max(0, wallsLeft[targetOppIdx]));
-    let myWallWeight = 1.0;
-    if (oppWinningRace && oppEffDist <= 3) {
-      myWallWeight = 0.5; // Discount wall cost when stopping an imminent opponent win
-    } else if (oppW === 0 && myWinningRace) {
-      myWallWeight = 0.35; // Opponent has no walls left and we lead the race
+    let myWallWeight = 0.95;
+    if (oppWinningRace) {
+      if (oppEffDist <= 2) {
+        myWallWeight = 0.36;
+      } else if (oppEffDist <= 5 || raceDiff <= -2) {
+        myWallWeight = isEstrema ? 0.58 : isDifficile ? 0.65 : 0.78;
+      } else {
+        myWallWeight = isEstrema ? 0.78 : isDifficile ? 0.85 : 0.95;
+      }
+    } else if (myWinningRace) {
+      if (oppW === 0) {
+        myWallWeight = 1.15;
+      } else if (myEffDist <= 3) {
+        myWallWeight = isEstrema ? 0.82 : 0.90;
+      } else {
+        myWallWeight = isEstrema ? 0.95 : isDifficile ? 1.0 : 1.08;
+      }
     }
     score += CORSA_WALL_VALUES[myW] * myWallWeight - CORSA_WALL_VALUES[oppW];
 
-    // Corridor & "Hood" (back-wall) trap heuristics
+    // Corridor choke, bottleneck & backtrack trap heuristics
     if (oppAnalysis.mustBacktrack) {
-      score += myW > 0 ? 310 : 140;
+      score += myW > 0 ? 440 : 210;
     }
     if (myAnalysis.mustBacktrack) {
-      score -= oppW > 0 ? 340 : 160;
+      score -= oppW > 0 ? 460 : 220;
+    }
+    if (oppAnalysis.chokeMargin > 0 && myW > 0) {
+      score += oppAnalysis.chokeMargin * (isEstrema ? 140 : 100);
+    }
+    if (myAnalysis.chokeMargin > 0 && oppW > 0) {
+      score -= myAnalysis.chokeMargin * (isEstrema ? 130 : 95);
     }
 
-    score += (myAnalysis.optimalExits - oppAnalysis.optimalExits) * 65;
-    score += (myAnalysis.corridorBranches - oppAnalysis.corridorBranches) * 28;
+    score += (oppAnalysis.optimalExits === 0 ? 0 : Math.min(3, myAnalysis.optimalExits) - Math.min(3, oppAnalysis.optimalExits)) * 75;
+    score += (myAnalysis.corridorBranches - oppAnalysis.corridorBranches) * (isEstrema ? 38 : 28);
 
     // Positional progress and center control tie-breakers
     const myR = Math.floor(positions[aiIdx] / 9);
@@ -979,14 +1109,15 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
     const rawProgress =
       aiPlayerId === 1 ? 8 - myR : aiPlayerId === 2 ? myR : aiPlayerId === 3 ? myC : 8 - myC;
     score += rawProgress * 18;
-    score -= Math.abs(myC - 4) * 8;
+    const centerOffset = aiPlayerId <= 2 ? myC - 4 : myR - 4;
+    score -= Math.abs(centerOffset) * (isEstrema ? 12 : 8);
 
     return score;
   };
 
-  // Pre-scan at root for dangerous opponent trap walls against AI so we can prioritize anti-trap walls
+  // Pre-scan at root for dangerous opponent trap walls against AI ONLY if AI can actually place anti-trap walls
   const dangerousOppWallIntersections = new Uint8Array(64);
-  if (wallsLeft[primaryOppIdx] > 0) {
+  if ((isEstrema || isDifficile) && wallsLeft[aiIdx] > 0 && wallsLeft[primaryOppIdx] > 0) {
     const baseMyDist = computeCorsaShortestDistFast(positions[aiIdx], aiPlayerId, edges);
     const baseOppDist = computeCorsaShortestDistFast(positions[primaryOppIdx], playerIds[primaryOppIdx], edges);
     for (let r = 0; r < 8; r++) {
@@ -1051,21 +1182,22 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
     maxWalls: number,
     isRoot: boolean
   ): CorsaCandidateWall[] => {
-    if (wallsLeft[moverIdx] <= 0) return [];
+    if (wallsLeft[moverIdx] <= 0 || timeAborted) return [];
     const moverId = playerIds[moverIdx];
     const targetId = playerIds[targetIdx];
     const moverPos = positions[moverIdx];
     const targetPos = positions[targetIdx];
 
-    const baseMover = analyzeCorsaPlayerPath(moverPos, moverId, edges);
-    const baseTarget = analyzeCorsaPlayerPath(targetPos, targetId, edges);
+    const baseMover = analyzeCorsaPlayerPath(moverPos, moverId, edges, isRoot);
+    const baseTarget = analyzeCorsaPlayerPath(targetPos, targetId, edges, isRoot);
     if (baseMover.shortestDist >= 999 || baseTarget.shortestDist >= 999) return [];
 
     const distFromTarget = computeDistancesFromCell(targetPos);
     const distFromMover = computeDistancesFromCell(moverPos);
     const targetNearPathMask = new Uint8Array(81);
     const moverShortestPathMask = new Uint8Array(81);
-    const targetMaxLen = baseTarget.shortestDist + (isRoot ? 1 : 0);
+    const rootReachExtra = isEstrema ? 2 : isDifficile ? 1 : 0;
+    const targetMaxLen = baseTarget.shortestDist + (isRoot ? rootReachExtra : 0);
 
     for (let idx = 0; idx < 81; idx++) {
       if (distFromTarget[idx] + baseTarget.dist[idx] <= targetMaxLen) {
@@ -1079,6 +1211,7 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
     const candidates: CorsaCandidateWall[] = [];
     const tr = Math.floor(targetPos / 9);
     const tc = targetPos % 9;
+    let checksCount = 0;
 
     for (let r = 0; r < 8; r++) {
       for (let c = 0; c < 8; c++) {
@@ -1099,6 +1232,9 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
           moverShortestPathMask[idx + 10] === 1;
 
         for (let orient = 0; orient < 2; orient++) {
+          if (!isRoot && (checksCount++ & 15) === 0 && checkTimeLimit()) {
+            return candidates;
+          }
           const isHoriz = orient === 0;
           if (!canPlaceCorsaWallFast(edges, r, c, isHoriz)) continue;
 
@@ -1113,7 +1249,7 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
           const newMoverDist = touchesMoverPath
             ? computeCorsaShortestDistFast(moverPos, moverId, edges)
             : baseMover.shortestDist;
-          if (newMoverDist >= 999 || !allPlayersHavePath(moverIdx, targetIdx)) {
+          if (newMoverDist >= 999 || (numPlayers > 2 && !allPlayersHavePath(moverIdx, targetIdx))) {
             removeCorsaWallFast(edges, r, c, isHoriz);
             continue;
           }
@@ -1132,10 +1268,15 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
           let tacticalBonus = antiTrapBonus;
           let narrowsCorridor = false;
 
-          if (oppDelta >= 0 && touchesTargetPath && (isRoot || netDelta >= 1)) {
-            const newTargetAnalysis = analyzeCorsaPlayerPath(targetPos, targetId, edges);
+          // Only run deep branch analysis at root; inner nodes use fast shortest-path delta + proximity
+          if (isRoot && oppDelta >= 0 && touchesTargetPath) {
+            const newTargetAnalysis = analyzeCorsaPlayerPath(targetPos, targetId, edges, true);
             if (newTargetAnalysis.mustBacktrack && !baseTarget.mustBacktrack) {
               tacticalBonus += 360;
+              narrowsCorridor = true;
+            }
+            if (newTargetAnalysis.chokeMargin > baseTarget.chokeMargin) {
+              tacticalBonus += (newTargetAnalysis.chokeMargin - baseTarget.chokeMargin) * 180;
               narrowsCorridor = true;
             }
             if (newTargetAnalysis.optimalExits < baseTarget.optimalExits) {
@@ -1151,11 +1292,10 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
 
           removeCorsaWallFast(edges, r, c, isHoriz);
 
-          if (netDelta >= 1 || (netDelta === 0 && (narrowsCorridor || antiTrapBonus > 0))) {
+          if (netDelta >= 1 || (isRoot && netDelta === 0 && (narrowsCorridor || antiTrapBonus > 0))) {
             const distToTarget = Math.abs(r - tr) + Math.abs(c - tc);
             const proximityBonus = Math.max(0, 12 - distToTarget) * 8;
-            const rootJitter = isRoot ? Math.random() * 35 : 0;
-            const priority = netDelta * 1000 + tacticalBonus + proximityBonus + rootJitter;
+            const priority = netDelta * 1000 + tacticalBonus + proximityBonus;
             candidates.push({ r, c, isHoriz, priority, netDelta });
           }
         }
@@ -1174,19 +1314,17 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
     ply: number
   ): number => {
     nodeCount++;
-    if ((nodeCount & 31) === 0) {
-      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      if (now - startTime > TIME_LIMIT_MS) {
-        timeAborted = true;
-      }
+    if ((nodeCount & 7) === 0 && checkTimeLimit()) {
+      return 0;
     }
+    if (timeAborted) return 0;
 
     const myDistNow = computeCorsaShortestDistFast(positions[aiIdx], aiPlayerId, edges);
     if (myDistNow === 0) return 1000000 - ply * 1000;
     const oppDistNow = computeCorsaShortestDistFast(positions[primaryOppIdx], playerIds[primaryOppIdx], edges);
-    if (oppDistNow === 0) return -1000000 + ply * 1000;
+    if (oppDistNow === 0) return -1000000 + ply * 1000 - myDistNow * 40;
 
-    if (depth <= 0 || timeAborted) {
+    if (depth <= 0) {
       return evaluateState(turnIdx, ply);
     }
 
@@ -1194,7 +1332,7 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
     const nextTurnIdx = isMaximizing ? primaryOppIdx : aiIdx;
     const moverPos = positions[turnIdx];
     const moverId = playerIds[turnIdx];
-    const moverAnalysis = analyzeCorsaPlayerPath(moverPos, moverId, edges);
+    const moverAnalysis = analyzeCorsaPlayerPath(moverPos, moverId, edges, false);
 
     // 1. Generate and order legal pawn moves (best shortest-path moves first)
     const pawnMoves = getFastCorsaPawnMoves(moverPos, positions, turnIdx, edges);
@@ -1202,26 +1340,30 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
       const da = moverAnalysis.dist[a];
       const db = moverAnalysis.dist[b];
       if (da !== db) return da - db;
-      return Math.abs((a % 9) - 4) - Math.abs((b % 9) - 4);
+      const axisOffsetA = moverId <= 2 ? (a % 9) - 4 : Math.floor(a / 9) - 4;
+      const axisOffsetB = moverId <= 2 ? (b % 9) - 4 : Math.floor(b / 9) - 4;
+      return Math.abs(axisOffsetA) - Math.abs(axisOffsetB);
     });
 
-    // At deeper plies, only expand the top 2-3 pawn moves (those that advance or sidestep)
-    const maxPawnMoves = ply === 1 ? 4 : 2;
+    const maxPawnMoves = ply === 1 ? (isEstrema ? 4 : 3) : 2;
     const orderedPawnMoves = pawnMoves.slice(0, maxPawnMoves);
 
-    // 2. Generate top tactical wall placements
-    const maxWalls = ply === 1 ? 8 : 4;
+    // 2. Generate top tactical wall placements (calibrated per difficulty & ply)
+    const maxWalls = isEstrema
+      ? ply === 1 ? 7 : ply === 2 ? 4 : 3
+      : isDifficile
+      ? ply === 1 ? 5 : 3
+      : ply === 1 ? 3 : 2;
     const candidateWalls = generateCandidateWalls(
       turnIdx,
       isMaximizing ? primaryOppIdx : aiIdx,
       maxWalls,
       false
     );
+    if (timeAborted) return 0;
 
     if (isMaximizing) {
       let value = -Infinity;
-
-      // If opponent is about to win (dist <= 2), try high-impact walls BEFORE pawn moves for faster beta cutoffs
       const wallsFirst = oppDistNow <= 2 && candidateWalls.length > 0 && candidateWalls[0].netDelta >= 1;
 
       const runPawnMoves = () => {
@@ -1230,9 +1372,10 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
           positions[turnIdx] = mIdx;
           const childVal = alphaBeta(depth - 1, alpha, beta, nextTurnIdx, ply + 1);
           positions[turnIdx] = moverPos;
+          if (timeAborted) return;
           if (childVal > value) value = childVal;
           if (value > alpha) alpha = value;
-          if (alpha >= beta || timeAborted) return;
+          if (alpha >= beta) return;
         }
       };
 
@@ -1244,9 +1387,10 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
           const childVal = alphaBeta(depth - 1, alpha, beta, nextTurnIdx, ply + 1);
           wallsLeft[turnIdx]++;
           removeCorsaWallFast(edges, w.r, w.c, w.isHoriz);
+          if (timeAborted) return;
           if (childVal > value) value = childVal;
           if (value > alpha) alpha = value;
-          if (alpha >= beta || timeAborted) return;
+          if (alpha >= beta) return;
         }
       };
 
@@ -1258,10 +1402,10 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
         if (alpha < beta && !timeAborted) runWalls();
       }
 
+      if (timeAborted) return 0;
       return value === -Infinity ? evaluateState(turnIdx, ply) : value;
     } else {
       let value = Infinity;
-
       const wallsFirst = myDistNow <= 2 && candidateWalls.length > 0 && candidateWalls[0].netDelta >= 1;
 
       const runPawnMoves = () => {
@@ -1270,9 +1414,10 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
           positions[turnIdx] = mIdx;
           const childVal = alphaBeta(depth - 1, alpha, beta, nextTurnIdx, ply + 1);
           positions[turnIdx] = moverPos;
+          if (timeAborted) return;
           if (childVal < value) value = childVal;
           if (value < beta) beta = value;
-          if (alpha >= beta || timeAborted) return;
+          if (alpha >= beta) return;
         }
       };
 
@@ -1284,9 +1429,10 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
           const childVal = alphaBeta(depth - 1, alpha, beta, nextTurnIdx, ply + 1);
           wallsLeft[turnIdx]++;
           removeCorsaWallFast(edges, w.r, w.c, w.isHoriz);
+          if (timeAborted) return;
           if (childVal < value) value = childVal;
           if (value < beta) beta = value;
-          if (alpha >= beta || timeAborted) return;
+          if (alpha >= beta) return;
         }
       };
 
@@ -1298,35 +1444,50 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
         if (alpha < beta && !timeAborted) runWalls();
       }
 
+      if (timeAborted) return 0;
       return value === Infinity ? evaluateState(turnIdx, ply) : value;
     }
   };
 
-  // --- ROOT ACTION GENERATION & SELECTION ---
-  const myRootPos = positions[aiIdx];
-  const myRootAnalysis = analyzeCorsaPlayerPath(myRootPos, aiPlayerId, edges);
+  // --- ROOT ACTION GENERATION & ITERATIVE DEEPENING SELECTION ---
+  const myRootAnalysis = analyzeCorsaPlayerPath(myRootPos, aiPlayerId, edges, false);
   const rootPawnMoves = getFastCorsaPawnMoves(myRootPos, positions, aiIdx, edges);
 
   // Immediate winning pawn move check
   for (let i = 0; i < rootPawnMoves.length; i++) {
     const mIdx = rootPawnMoves[i];
     if (myRootAnalysis.dist[mIdx] === 0) {
-      return {
+      const winAction: AIAction = {
         pieceIdx: 0,
         movePos: { r: Math.floor(mIdx / 9), c: mIdx % 9 },
         wallTarget: null,
       };
+      recordChosenAction(winAction);
+      return winAction;
     }
   }
+
+  const prevStepPosIdx =
+    activeRecentPositions.length >= 2 ? activeRecentPositions[activeRecentPositions.length - 2] : -1;
 
   rootPawnMoves.sort((a, b) => {
     const da = myRootAnalysis.dist[a];
     const db = myRootAnalysis.dist[b];
     if (da !== db) return da - db;
-    return (Math.abs((a % 9) - 4) + Math.random() * 1.4) - (Math.abs((b % 9) - 4) + Math.random() * 1.4);
+    const va = countVisitsOnSameWalls(a);
+    const vb = countVisitsOnSameWalls(b);
+    if (va !== vb) return va - vb;
+    const axisOffsetA = aiPlayerId <= 2 ? (a % 9) - 4 : Math.floor(a / 9) - 4;
+    const axisOffsetB = aiPlayerId <= 2 ? (b % 9) - 4 : Math.floor(b / 9) - 4;
+    return Math.abs(axisOffsetA) - Math.abs(axisOffsetB);
   });
 
-  const rawRootWalls = generateCandidateWalls(aiIdx, primaryOppIdx, 16, true);
+  const minPawnDist =
+    rootPawnMoves.length > 0 ? myRootAnalysis.dist[rootPawnMoves[0]] : myRootAnalysis.shortestDist;
+
+  const rootWallFetchLimit = isEstrema ? 18 : isDifficile ? 14 : 8;
+  const rootWallKeepLimit = isEstrema ? 14 : isDifficile ? 10 : 5;
+  const rawRootWalls = generateCandidateWalls(aiIdx, primaryOppIdx, rootWallFetchLimit, true);
   // Filter with isValidFugaWall at root to guarantee 100% compatibility with App.tsx execution
   const rootWalls: CorsaCandidateWall[] = [];
   for (let i = 0; i < rawRootWalls.length; i++) {
@@ -1334,102 +1495,216 @@ const getBestCorsaExtremeMoveForAI = (gameState: GameState, aiPlayerId: PlayerId
     const orientation: 'h' | 'v' = w.isHoriz ? 'h' : 'v';
     if (isValidFugaWall({ r: w.r, c: w.c, orientation }, gameState.walls, gameState.players, 'corsa')) {
       rootWalls.push(w);
-      if (rootWalls.length >= 12) break;
+      if (rootWalls.length >= rootWallKeepLimit) break;
     }
   }
 
-  // Determine search depth (3 ply standard = AI -> Opp -> AI; 4 ply in critical endgame/close combat)
+  interface CorsaRootCandidate {
+    action: AIAction;
+    isWall: boolean;
+    mIdx: number;
+    wall?: CorsaCandidateWall;
+    pawnDist: number;
+    penalty: number;
+  }
+
   const pawnsClose =
     Math.abs(Math.floor(myRootPos / 9) - Math.floor(positions[primaryOppIdx] / 9)) +
       Math.abs((myRootPos % 9) - (positions[primaryOppIdx] % 9)) <=
     2;
-  const searchDepth = bestOppDist <= 3 || myRootAnalysis.shortestDist <= 3 || pawnsClose ? 3 : 2; // Note: root is ply 0, so child call with depth=2 searches 3 total plies, depth=3 searches 4 total plies
 
+  const rootCandidates: CorsaRootCandidate[] = [];
+  for (let i = 0; i < rootPawnMoves.length; i++) {
+    const mIdx = rootPawnMoves[i];
+    const pDist = myRootAnalysis.dist[mIdx];
+    const visits = countVisitsOnSameWalls(mIdx);
+    const repeatPenalty = visits > 0 ? 650 * visits + (mIdx === prevStepPosIdx ? 250 : 0) : 0;
+    // Penalize moving away from the open shortest path when a shorter move exists (prevents phantom-wall paralysis)
+    const allowJumpSidestep = bestOppDist <= 2 && pawnsClose;
+    const regressionSteps = !allowJumpSidestep ? Math.max(0, pDist - minPawnDist) : 0;
+    const regressionPenalty = regressionSteps * (wallsLeft[aiIdx] === 0 ? 420 : 320);
+
+    rootCandidates.push({
+      action: {
+        pieceIdx: 0,
+        movePos: { r: Math.floor(mIdx / 9), c: mIdx % 9 },
+        wallTarget: null,
+      },
+      isWall: false,
+      mIdx,
+      pawnDist: pDist,
+      penalty: repeatPenalty + regressionPenalty,
+    });
+  }
+  for (let i = 0; i < rootWalls.length; i++) {
+    const w = rootWalls[i];
+    rootCandidates.push({
+      action: {
+        pieceIdx: 0,
+        movePos: startPos,
+        wallTarget: null,
+        fugaWallTarget: {
+          r: w.r,
+          c: w.c,
+          orientation: w.isHoriz ? 'h' : 'v',
+        },
+      },
+      isWall: true,
+      mIdx: myRootPos,
+      wall: w,
+      pawnDist: myRootAnalysis.shortestDist,
+      penalty: 20, // Small conservation bias so AI doesn't spend a wall on an equal score
+    });
+  }
+
+  if (rootCandidates.length === 0) return null;
+
+  const pawnEndgameNoWalls = wallsLeft[aiIdx] === 0 && wallsLeft[primaryOppIdx] === 0;
+  const maxSearchDepth = isEstrema
+    ? bestOppDist <= 3 || myRootAnalysis.shortestDist <= 3 || pawnsClose || pawnEndgameNoWalls
+      ? 4
+      : 3
+    : isDifficile
+    ? bestOppDist <= 2 || myRootAnalysis.shortestDist <= 2 || pawnEndgameNoWalls
+      ? 3
+      : 2
+    : 1;
   const totalWallsOnBoard = Math.floor(gameState.walls.length / 2);
   const isEarlyOpening = totalWallsOnBoard <= 3 && myRootAnalysis.shortestDist >= 5 && bestOppDist >= 5;
 
-  let bestScore = -Infinity;
-  let bestAction: AIAction | null = null;
-  let alpha = -Infinity;
-  const beta = Infinity;
-  const scoredRootActions: { action: AIAction; score: number }[] = [];
-
-  // Evaluate root pawn moves
-  for (let i = 0; i < rootPawnMoves.length; i++) {
-    const mIdx = rootPawnMoves[i];
-    positions[aiIdx] = mIdx;
-    const rawScore = alphaBeta(searchDepth, isEarlyOpening ? -Infinity : alpha, beta, primaryOppIdx, 1);
-    positions[aiIdx] = myRootPos;
-
-    // Add subtle opening jitter so advancing vs central sidestepping or varied paths can be chosen
-    const jitter = isEarlyOpening ? (Math.random() - 0.5) * 45 : (Math.random() - 0.5) * 14;
-    const score = rawScore + jitter;
-    const candidateAction: AIAction = {
-      pieceIdx: 0,
-      movePos: { r: Math.floor(mIdx / 9), c: mIdx % 9 },
-      wallTarget: null,
-    };
-    scoredRootActions.push({ action: candidateAction, score });
-
-    if (score > bestScore || !bestAction) {
-      bestScore = score;
-      bestAction = candidateAction;
-    }
-    if (!isEarlyOpening && rawScore > alpha) alpha = rawScore;
+  interface CorsaScoredRootAction {
+    candidate: CorsaRootCandidate;
+    score: number;
   }
 
-  // Evaluate root wall placements
-  for (let i = 0; i < rootWalls.length; i++) {
-    if (timeAborted && i >= 4) break;
-    const w = rootWalls[i];
-    applyCorsaWallFast(edges, w.r, w.c, w.isHoriz);
-    wallsLeft[aiIdx]--;
-    const rawScore = alphaBeta(searchDepth, isEarlyOpening ? -Infinity : alpha, beta, primaryOppIdx, 1);
-    wallsLeft[aiIdx]++;
-    removeCorsaWallFast(edges, w.r, w.c, w.isHoriz);
+  let completedResults: CorsaScoredRootAction[] | null = null;
 
-    const jitter = isEarlyOpening ? (Math.random() - 0.5) * 45 : (Math.random() - 0.5) * 18;
-    // Require a small margin (-20) on walls so AI doesn't waste a wall on a pure tie unless tactically strong
-    const effectiveWallScore = rawScore - 20 + jitter;
-    const candidateWallAction: AIAction = {
-      pieceIdx: 0,
-      movePos: startPos,
-      wallTarget: null,
-      fugaWallTarget: {
-        r: w.r,
-        c: w.c,
-        orientation: w.isHoriz ? 'h' : 'v',
-      },
-    };
-    scoredRootActions.push({ action: candidateWallAction, score: effectiveWallScore });
+  // Iterative Deepening: depth 1 (2-ply) ALWAYS completes cleanly; deeper iterations are kept ONLY if not aborted!
+  for (let targetDepth = 1; targetDepth <= maxSearchDepth; targetDepth++) {
+    const elapsedBefore = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startTime;
+    if (targetDepth >= 2 && elapsedBefore > SOFT_TIME_LIMIT_MS * 0.78) {
+      break;
+    }
 
-    if (effectiveWallScore > bestScore || !bestAction) {
-      bestScore = effectiveWallScore;
-      bestAction = candidateWallAction;
-      if (!isEarlyOpening && rawScore > alpha) alpha = rawScore;
+    currentTimeBudgetMs = targetDepth === 1 ? HARD_D1_LIMIT_MS : SOFT_TIME_LIMIT_MS;
+    timeAborted = false;
+
+    const iterResults: CorsaScoredRootAction[] = [];
+    let bestEffectiveSoFar = -Infinity;
+    const oppHasWalls = wallsLeft[primaryOppIdx] > 0;
+    const savedOppWalls = wallsLeft[primaryOppIdx];
+    const aiHasZeroWalls = wallsLeft[aiIdx] === 0;
+    const raceWeight = aiHasZeroWalls ? 0.78 : isEstrema ? 0.22 : isDifficile ? 0.30 : 0.42;
+    const raceProbeDepth = aiHasZeroWalls ? Math.min(2, targetDepth) : 1;
+
+    for (let i = 0; i < rootCandidates.length; i++) {
+      const cand = rootCandidates[i];
+      // When Opp has no walls, root alpha cutoff matches the exact final score; otherwise evaluate full root scores for clean Expectimax blending
+      const useWindow = !oppHasWalls && (!isEarlyOpening || targetDepth >= 2);
+      const rawThreshold =
+        useWindow && bestEffectiveSoFar > -Infinity ? bestEffectiveSoFar + cand.penalty : -Infinity;
+
+      let advScore: number;
+      let raceScore: number;
+
+      if (cand.isWall && cand.wall) {
+        const w = cand.wall;
+        applyCorsaWallFast(edges, w.r, w.c, w.isHoriz);
+        wallsLeft[aiIdx]--;
+        advScore = alphaBeta(targetDepth, rawThreshold, Infinity, primaryOppIdx, 1);
+        if (!timeAborted && oppHasWalls && Math.abs(advScore) < 500000) {
+          wallsLeft[primaryOppIdx] = 0;
+          raceScore = alphaBeta(raceProbeDepth, -Infinity, Infinity, primaryOppIdx, 1);
+          wallsLeft[primaryOppIdx] = savedOppWalls;
+        } else {
+          raceScore = advScore;
+        }
+        wallsLeft[aiIdx]++;
+        removeCorsaWallFast(edges, w.r, w.c, w.isHoriz);
+      } else {
+        positions[aiIdx] = cand.mIdx;
+        advScore = alphaBeta(targetDepth, rawThreshold, Infinity, primaryOppIdx, 1);
+        if (!timeAborted && oppHasWalls && Math.abs(advScore) < 500000) {
+          wallsLeft[primaryOppIdx] = 0;
+          raceScore = alphaBeta(raceProbeDepth, -Infinity, Infinity, primaryOppIdx, 1);
+          wallsLeft[primaryOppIdx] = savedOppWalls;
+        } else {
+          raceScore = advScore;
+        }
+        positions[aiIdx] = myRootPos;
+      }
+
+      if (timeAborted) {
+        break;
+      }
+
+      const blendedRaw =
+        Math.abs(advScore) >= 500000 ? advScore : raceWeight * raceScore + (1 - raceWeight) * advScore;
+      const effectiveScore = blendedRaw - cand.penalty;
+      iterResults.push({ candidate: cand, score: effectiveScore });
+      if (effectiveScore > bestEffectiveSoFar) {
+        bestEffectiveSoFar = effectiveScore;
+      }
+    }
+
+    if (!timeAborted && iterResults.length === rootCandidates.length) {
+      completedResults = iterResults;
+      // Order root candidates by latest completed scores for stronger alpha-beta cutoffs in the next depth
+      iterResults.sort((a, b) => b.score - a.score);
+      for (let i = 0; i < iterResults.length; i++) {
+        rootCandidates[i] = iterResults[i].candidate;
+      }
+      // Clear forced-win / forced-loss short circuit
+      if (iterResults[0].score > 900000) {
+        break;
+      }
+    } else {
+      // Discard aborted partial depth cleanly and keep previous completed depth results!
+      break;
     }
   }
 
-  if (scoredRootActions.length > 1 && bestScore < 500000) {
-    scoredRootActions.sort((a, b) => b.score - a.score);
-    const topScore = scoredRootActions[0].score;
-    const margin = isEarlyOpening ? 60 : 28;
-    const topCandidates = scoredRootActions.filter(
-      item => topScore - item.score <= margin && item.score > -500000
+  if (!completedResults || completedResults.length === 0) {
+    const fallback = rootCandidates[0].action;
+    recordChosenAction(fallback);
+    return fallback;
+  }
+
+  // Sort final completed scores descending; tie-break deterministically by shortest path & non-reversal
+  completedResults.sort((a, b) => {
+    if (Math.abs(b.score - a.score) > 0.001) return b.score - a.score;
+    if (a.candidate.isWall !== b.candidate.isWall) return a.candidate.isWall ? 1 : -1;
+    if (a.candidate.pawnDist !== b.candidate.pawnDist) return a.candidate.pawnDist - b.candidate.pawnDist;
+    return a.candidate.penalty - b.candidate.penalty;
+  });
+
+  let chosenAction = completedResults[0].candidate.action;
+
+  // Allow subtle opening variety scaled by difficulty without ever picking a reversal or weakening center control
+  const openingMargin = isEstrema ? 6 : isDifficile ? 14 : 26;
+  if (isEarlyOpening && completedResults.length > 1 && completedResults[0].score < 500000) {
+    const topScore = completedResults[0].score;
+    const topOpeningCandidates = completedResults.filter(
+      item =>
+        topScore - item.score <= openingMargin &&
+        item.score > -500000 &&
+        countVisitsOnSameWalls(item.candidate.mIdx) === 0
     );
-    if (topCandidates.length > 1) {
-      return topCandidates[Math.floor(Math.random() * topCandidates.length)].action;
+    if (topOpeningCandidates.length > 1) {
+      chosenAction =
+        topOpeningCandidates[Math.floor(Math.random() * topOpeningCandidates.length)].candidate.action;
     }
   }
 
-  return bestAction;
+  recordChosenAction(chosenAction);
+  return chosenAction;
 };
 
 export const getBestMoveForAI = (gameState: GameState, playerId: PlayerId): AIAction | null => {
-  // Per Quoridor ('corsa') a livello "Difficile" (estrema), usa il nuovo motore Alpha-Beta dedicato
-  if (gameState.gameMode === 'corsa' && gameState.difficulty === 'estrema') {
-    const extremeAction = getBestCorsaExtremeMoveForAI(gameState, playerId);
-    if (extremeAction) return extremeAction;
+  // Per Quoridor ('corsa'), instrada tutti e 3 i livelli verso il motore bitmask Alpha-Beta calibrato per difficoltà
+  if (gameState.gameMode === 'corsa') {
+    const corsaAction = getBestCorsaMoveForAI(gameState, playerId, gameState.difficulty);
+    if (corsaAction) return corsaAction;
   }
 
   const theme = gameState.boardTheme;
@@ -1443,11 +1718,22 @@ export const getBestMoveForAI = (gameState: GameState, playerId: PlayerId): AIAc
 
   const actions: { action: AIAction, score: number, tempWalls: Wall[], simulatedPlayers: Player[] }[] = [];
 
-  currentPlayer.positions.forEach((startPos, pieceIdx) => {
-    if (hasAnyFreePiece && piecesStatus[pieceIdx] && !allEnclosed) return;
+  const isWallGoV2 = gameState.gameMode === 'dominio' && gameState.wallGoVersion === 'v2';
 
-    const moves = getReachableCells(startPos, gameState.walls, gameState.players, theme.startsWith('amazons') ? Infinity : 2, theme, gameState.gameMode);
-    if (!theme.startsWith('amazons') && gameState.gameMode !== 'corsa' && !moves.some(m => m.r === startPos.r && m.c === startPos.c)) moves.push(startPos);
+  currentPlayer.positions.forEach((startPos, pieceIdx) => {
+    if (hasAnyFreePiece && piecesStatus[pieceIdx] && !allEnclosed && !(isWallGoV2 && currentPlayer.hasWallbreaker)) return;
+
+    const moves = getReachableCells(
+      startPos,
+      gameState.walls,
+      gameState.players,
+      theme.startsWith('amazons') ? Infinity : 2,
+      theme,
+      gameState.gameMode,
+      undefined,
+      isWallGoV2 ? { wallGoVersion: 'v2', pieceType: startPos.pieceType } : undefined
+    );
+    if (!theme.startsWith('amazons') && gameState.gameMode !== 'corsa' && !isWallGoV2 && !moves.some(m => m.r === startPos.r && m.c === startPos.c)) moves.push(startPos);
 
     if (gameState.gameMode === 'corsa') {
        // In corsa mode, action is EITHER move OR wall
@@ -1521,13 +1807,14 @@ export const getBestMoveForAI = (gameState: GameState, playerId: PlayerId): AIAc
         const simulatedPlayers = gameState.players.map(p => {
             if (p.id === playerId) {
                 const newPos = [...p.positions];
-                newPos[pieceIdx] = movePos;
+                newPos[pieceIdx] = { ...movePos, id: startPos.id, pieceType: startPos.pieceType };
                 return { ...p, positions: newPos };
             }
             return p;
         });
 
-        const wallOptions = (isTurnZero && !theme.startsWith('amazons')) ? [null] : getWallOptions(movePos, gameState.walls, theme, simulatedPlayers, gameState.gameMode);
+        const rawWallOptions = (isTurnZero && !theme.startsWith('amazons')) ? [null] : getWallOptions(movePos, gameState.walls, theme, simulatedPlayers, gameState.gameMode);
+        const wallOptions = rawWallOptions.length > 0 ? rawWallOptions : [null];
         
         wallOptions.forEach(wallTarget => {
           let tempWalls = [...gameState.walls];
@@ -1553,6 +1840,46 @@ export const getBestMoveForAI = (gameState: GameState, playerId: PlayerId): AIAc
           actions.push({ action: { pieceIdx, movePos, wallTarget }, score, tempWalls, simulatedPlayers });
         });
       });
+
+      // Wall Go II: evaluate path-based Wallbreaker moves (break 1 wall along move path, land, then place wall)
+      if (isWallGoV2 && currentPlayer.hasWallbreaker && !gameState.usedWallbreakerThisTurn) {
+        const breakMoves = getWallGoV2BreakableMoves(startPos, gameState.walls, gameState.players, theme, startPos.pieceType);
+        const isSmallEnclosed = territory.enclosed[playerId] && territory.scores[playerId] < 22;
+        const isPieceTrapped = moves.length === 0;
+        const hammerPenalty = isPieceTrapped ? 0 : isSmallEnclosed ? -100 : 1200;
+
+        breakMoves.forEach(bm => {
+          const wallsAfterBreak = removeWall(gameState.walls, bm.wallToBreak.r1, bm.wallToBreak.c1, bm.wallToBreak.r2, bm.wallToBreak.c2);
+          const movePos: Point = { r: bm.r, c: bm.c };
+          const simulatedPlayers = gameState.players.map(p => {
+            if (p.id === playerId) {
+              const newPos = [...p.positions];
+              newPos[pieceIdx] = { ...movePos, id: startPos.id, pieceType: startPos.pieceType };
+              return { ...p, positions: newPos, hasWallbreaker: false };
+            }
+            return p;
+          });
+          const isTurnZero = gameState.turnCount === 0;
+          const rawWallOptions = isTurnZero ? [null] : getWallOptions(movePos, wallsAfterBreak, theme, simulatedPlayers, gameState.gameMode);
+          const wallOptions = rawWallOptions.length > 0 ? rawWallOptions : [null];
+
+          wallOptions.forEach(wallTarget => {
+            const tempWalls = [...wallsAfterBreak];
+            if (wallTarget) {
+              const tempWallId = serializeWall(movePos.r, movePos.c, wallTarget.r, wallTarget.c);
+              tempWalls.push({ id: tempWallId, ownerId: playerId });
+            }
+            const simulatedGameState = { ...gameState, players: simulatedPlayers };
+            const baseScore = evaluateBoardState(simulatedGameState, tempWalls, playerId, opponents, gameState.difficulty) - hammerPenalty;
+            actions.push({
+              action: { pieceIdx, movePos, wallTarget, breakWall: bm.wallToBreak },
+              score: baseScore,
+              tempWalls,
+              simulatedPlayers
+            });
+          });
+        });
+      }
     }
   });
 
@@ -1588,6 +1915,7 @@ export const getBestMoveForAI = (gameState: GameState, playerId: PlayerId): AIAc
 
   for (const { action, score, tempWalls, simulatedPlayers } of topActions) {
     let minScoreForUs = Infinity;
+    let corsaMinPawnOnlyScore = Infinity;
     let hasOpponentMoves = false;
     
     // Quick exit if AI is winning immediately
@@ -1615,8 +1943,17 @@ export const getBestMoveForAI = (gameState: GameState, playerId: PlayerId): AIAc
       const oppStartPos = nextPlayer.positions[oppPieceIdx];
       if (oppHasAnyFreePiece && oppPiecesStatus[oppPieceIdx] && !oppAllEnclosed) continue;
 
-      let oppMoves = getReachableCells(oppStartPos, tempWalls, simulatedPlayers, theme.startsWith('amazons') ? Infinity : 2, theme, gameState.gameMode);
-      if (!theme.startsWith('amazons') && gameState.gameMode !== 'corsa' && !oppMoves.some(m => m.r === oppStartPos.r && m.c === oppStartPos.c)) oppMoves.push(oppStartPos);
+      let oppMoves = getReachableCells(
+        oppStartPos,
+        tempWalls,
+        simulatedPlayers,
+        theme.startsWith('amazons') ? Infinity : 2,
+        theme,
+        gameState.gameMode,
+        undefined,
+        isWallGoV2 ? { wallGoVersion: 'v2', pieceType: oppStartPos.pieceType } : undefined
+      );
+      if (!theme.startsWith('amazons') && gameState.gameMode !== 'corsa' && !isWallGoV2 && !oppMoves.some(m => m.r === oppStartPos.r && m.c === oppStartPos.c)) oppMoves.push(oppStartPos);
 
       // Sort opponent moves to try to find good ones early, or just shuffle
       oppMoves = oppMoves.sort(() => Math.random() - 0.5);
@@ -1626,7 +1963,7 @@ export const getBestMoveForAI = (gameState: GameState, playerId: PlayerId): AIAc
         const oppSimulatedPlayers = simulatedPlayers.map(p => {
             if (p.id === nextPlayer.id) {
                 const newPos = [...p.positions];
-                newPos[oppPieceIdx] = oppMovePos;
+                newPos[oppPieceIdx] = { ...oppMovePos, id: oppStartPos.id, pieceType: oppStartPos.pieceType };
                 return { ...p, positions: newPos };
             }
             return p;
@@ -1637,6 +1974,7 @@ export const getBestMoveForAI = (gameState: GameState, playerId: PlayerId): AIAc
             const oppSimulatedGameStateMove = { ...gameState, players: oppSimulatedPlayers };
             const scoreAfterOpponentMove = evaluateBoardState(oppSimulatedGameStateMove, tempWalls, playerId, opponents, gameState.difficulty);
             if (scoreAfterOpponentMove < minScoreForUs) minScoreForUs = scoreAfterOpponentMove;
+            if (scoreAfterOpponentMove < corsaMinPawnOnlyScore) corsaMinPawnOnlyScore = scoreAfterOpponentMove;
             oppEvalsCount++;
 
             const oppWallsLeft = nextPlayer.wallsLeft || 0;
@@ -1647,8 +1985,8 @@ export const getBestMoveForAI = (gameState: GameState, playerId: PlayerId): AIAc
                 for (let r = 0; r < 8; r++) {
                     for (let c = 0; c < 8; c++) {
                         const dist = Math.abs(r - startPos.r) + Math.abs(c - startPos.c);
-                        // Per migliorare le performance nel minimax, filtriamo i muri troppo lontani (tranne alcuni random per variazione)
-                        if (dist > 4 && Math.random() > (isCorsaExEstrema ? 0.4 : 0.2)) continue;
+                        // Filtro deterministico sui muri vicini al percorso per evitare bias casuali tra mosse candidate
+                        if (dist > (isCorsaExEstrema ? 5 : 4)) continue;
                         
                         if (isValidFugaWall({r, c, orientation: 'h'}, tempWalls, oppSimulatedPlayers, theme)) validOppSampleWalls.push({r, c, orientation: 'h', dist});
                         if (isValidFugaWall({r, c, orientation: 'v'}, tempWalls, oppSimulatedPlayers, theme)) validOppSampleWalls.push({r, c, orientation: 'v', dist});
@@ -1714,6 +2052,8 @@ export const getBestMoveForAI = (gameState: GameState, playerId: PlayerId): AIAc
 
     if (!hasOpponentMoves) {
       minScoreForUs = score;
+    } else if (gameState.gameMode === 'corsa' && corsaMinPawnOnlyScore < Infinity && Math.abs(minScoreForUs) < 500000) {
+      minScoreForUs = 0.75 * corsaMinPawnOnlyScore + 0.25 * minScoreForUs;
     }
 
     evaluatedTopActions.push({ action, minimaxScore: minScoreForUs });
@@ -1730,7 +2070,7 @@ export const getBestMoveForAI = (gameState: GameState, playerId: PlayerId): AIAc
     const placedWallsCount = gameState.walls.length;
     const margin =
       gameState.gameMode === 'corsa'
-        ? (placedWallsCount <= 6 ? 120 : 45)
+        ? (placedWallsCount <= 6 ? 40 : 8)
         : placedWallsCount <= 4
           ? 70
           : placedWallsCount <= 8
@@ -1753,32 +2093,6 @@ export const getBestMoveForAI = (gameState: GameState, playerId: PlayerId): AIAc
   }
 
   return bestAction || actions[0].action;
-};
-
-export const getBestWallForAI = (gameState: GameState, playerId: PlayerId): Point | null => {
-  if (gameState.selectedPieceIndex === null) return null;
-  const theme = gameState.boardTheme;
-  const currentPlayer = gameState.players.find(p => p.id === playerId)!;
-  const currentPos = currentPlayer.positions[gameState.selectedPieceIndex];
-  const opponents = gameState.players.filter(p => p.id !== playerId);
-
-  const wallOptions = getWallOptions(currentPos, gameState.walls, theme, [], gameState.gameMode);
-  if (wallOptions.length === 0) return null;
-
-  const scoredWalls: { wallTarget: Point; score: number }[] = [];
-  wallOptions.forEach(wallTarget => {
-    const tempWallId = serializeWall(currentPos.r, currentPos.c, wallTarget.r, wallTarget.c);
-    const tempWalls = [...gameState.walls, { id: tempWallId, ownerId: playerId }];
-    const score = evaluateBoardState(gameState, tempWalls, playerId, opponents, gameState.difficulty);
-    scoredWalls.push({ wallTarget, score });
-  });
-
-  scoredWalls.sort((a, b) => b.score - a.score);
-  const bestScore = scoredWalls[0].score;
-  const margin = gameState.walls.length <= 6 ? 35 : 10;
-  const topWalls = scoredWalls.filter(w => bestScore - w.score <= margin);
-  const chosen = topWalls[Math.floor(Math.random() * topWalls.length)];
-  return chosen ? chosen.wallTarget : scoredWalls[0].wallTarget;
 };
 
 export const getBestSetupForAI = (gameState: GameState): Point => {

@@ -1,7 +1,7 @@
 {
   "name": "wall-go-ai",
   "private": true,
-  "version": "2.21.74",
+  "version": "2.21.84",
   "main": "dist/server.cjs",
   "type": "module",
   "scripts": {

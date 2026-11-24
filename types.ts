@@ -6,16 +6,22 @@ export type BoardTheme = 'neon' | 'islands' | 'desert' | 'hourglass' | 'bridge' 
 export type StartingPlayerPreference = 'human' | 'ai' | 'random';
 export type GameMode = 'dominio' | 'corsa' | 'amazons' | 'domineering' | 'abalone' | 'hex' | 'orbito' | 'pente' | 'chain_triangle' | 'shobu' | 'yinsh' | 'onitama' | 'baduk' | 'stratego' | 'quarto' | 'pylos';
 
+export type WallGoVersion = 'v1' | 'v2';
+export type WallGoV2WallbreakerMode = 'multiplayer' | 'always';
+export type WallGoPieceType = 'square' | 'round';
+
 export interface Point {
   r: number;
   c: number;
   id?: string;
   isNewAi?: boolean; // Used for Pente AI animate
+  pieceType?: WallGoPieceType; // Used for Wall Go II asymmetric pieces
 }
 
 export interface Wall {
   id: string; // Formato "r1,c1|r2,c2"
   ownerId: PlayerId;
+  isVirtual?: boolean; // Automatic virtual wall sealing permanently deadlocked Wall Go II contested chambers
 }
 
 export type Side = 'top' | 'bottom' | 'left' | 'right';
@@ -41,6 +47,7 @@ export interface AIAction {
   movePos: Point;
   wallTarget: Point | null;
   fugaWallTarget?: FugaWallPreview | null;
+  breakWall?: { r1: number; c1: number; r2: number; c2: number } | null;
 }
 
 export interface GameRecord {
@@ -91,12 +98,6 @@ export interface PlayerStats {
   unlockedModes?: GameMode[];
   freeUnlockedModes?: GameMode[];
   lastGamePlayedAt?: string;
-}
-
-export interface StrategyAdvice {
-  text: string;
-  suggestedMove?: Point;
-  suggestedWall?: Point;
 }
 
 export interface FugaWallPreview {
@@ -210,6 +211,10 @@ export interface GameState {
   lastPlacedPiece?: { r: number; c: number; playerId: PlayerId } | null;
   lastMoveByPlayer?: Record<number, Point>;
   boardTheme: BoardTheme;
+  wallGoVersion?: WallGoVersion;
+  wallGoV2Wallbreaker?: WallGoV2WallbreakerMode;
+  tieBreakWin?: boolean;
+  maxRegionScores?: Record<PlayerId, number>;
   matchResult?: { pointsEarned: number, earnedBadges: string[] };
   startingPlayerIndex?: number;
   lastMovedPlayerId?: PlayerId;

@@ -11,12 +11,13 @@ import {
   Difficulty,
   PlayerStats,
   Language,
-  StrategyAdvice,
   BoardTheme,
   StartingPlayerPreference,
   GameMode,
   Peg,
   Triangle,
+  WallGoVersion,
+  WallGoV2WallbreakerMode,
 } from "./types";
 import { PLAYER_COLORS, GRID_SIZE } from "./constants";
 import {
@@ -39,6 +40,10 @@ import {
   getAbaloneStartingPositions,
   ALL_ABALONE_THEMES,
   sanitizeDominioTheme,
+  getNextWallGoV2PieceType,
+  getWallGoV2BreakableMoves,
+  autoSealLockedWallGoV2Regions,
+  isHexDominioTheme,
 } from "./utils/gameLogic";
 import {
   getBestMoveForAI,
@@ -74,7 +79,6 @@ import {
 import { historyData } from "./utils/historyData";
 import { createInitialYinshState, getValidYinshMoves, performYinshMove, checkYinshLines, getBestYinshMoveForAI } from "./utils/yinshLogic";
 import { createInitialOnitamaState, ONITAMA_CARDS, getBestOnitamaMoveForAI } from "./onitama";
-import { getStrategyAdvice } from "./services/geminiService"; // Ora è locale, manteniamo il nome file per semplicità o potremmo rinominarlo
 import { SoundManager } from "./utils/soundManager";
 import { Confetti } from "./components/Confetti";
 import { Fireworks } from "./components/Fireworks";
@@ -491,8 +495,6 @@ useEffect(() => {
   const [isStartingPreferenceEnabled, setIsStartingPreferenceEnabled] =
     useState(true);
   const [isAIThinking, setIsAIThinking] = useState(false);
-  const [adviceObj, setAdviceObj] = useState<StrategyAdvice | null>(null);
-  const [isAdviceLoading, setIsAdviceLoading] = useState(false);
   const [aiTrace, setAiTrace] = useState<{ from: Point; to: Point } | null>(
     null,
   );
@@ -500,6 +502,21 @@ useEffect(() => {
   const [orbitoRotateZ, setOrbitoRotateZ] = useState<number>(-10);
   const [isDraggingOrbito3D, setIsDraggingOrbito3D] = useState<boolean>(false);
   const wasOrbitoEndedRef = useRef<boolean>(false);
+  const corsaDoubleTapRef = useRef<{
+    downX: number;
+    downY: number;
+    downTime: number;
+    lastTapTime: number;
+    lastTapX: number;
+    lastTapY: number;
+  }>({
+    downX: 0,
+    downY: 0,
+    downTime: 0,
+    lastTapTime: 0,
+    lastTapX: 0,
+    lastTapY: 0,
+  });
   const orbitoDragRef = useRef<{
     active: boolean;
     lastX: number;
@@ -1224,8 +1241,13 @@ useEffect(() => {
   });
   const [musicVolume, setMusicVolume] = useState<number>(100);
   const [sfxVolume, setSfxVolume] = useState<number>(100);
-  const [isStrategyEnabled, setIsStrategyEnabled] = useState(false); // Default OFF al primo avvio
   const [isWallBreakingMode, setIsWallBreakingMode] = useState(false);
+  const [wallGoVersion, setWallGoVersion] = useState<WallGoVersion>(() => {
+    return localStorage.getItem("wallgo_version") === "v2" ? "v2" : "v1";
+  });
+  const [wallGoV2Wallbreaker, setWallGoV2Wallbreaker] = useState<WallGoV2WallbreakerMode>(() => {
+    return localStorage.getItem("wallgo_v2_wallbreaker") === "always" ? "always" : "multiplayer";
+  });
   const [dailyQuote, setDailyQuote] = useState<Quote | null>(null);
   const [selectedBadge, setSelectedBadge] = useState<{
     id: string;
@@ -1998,10 +2020,6 @@ useEffect(() => {
     );
   };
 
-  const [advicePos, setAdvicePos] = useState({ x: 0, y: 0 });
-  const [isDraggingAdvice, setIsDraggingAdvice] = useState(false);
-  const dragStartRef = useRef({ x: 0, y: 0, startX: 0, startY: 0 });
-
   const aiRunningRef = useRef<boolean>(false);
   const winEffectRef = useRef<"confetti" | "fireworks">("confetti");
 
@@ -2084,6 +2102,40 @@ useEffect(() => {
         )
       : [];
 
+  const isActiveWallGoV2 =
+    gameState.gameMode === "dominio" && gameState.wallGoVersion === "v2";
+
+  const selectedPieceV2BreakMoves =
+    isActiveWallGoV2 &&
+    isUserTurn &&
+    gameState.turnPhase === "moving" &&
+    currentPlayer?.hasWallbreaker &&
+    !gameState.usedWallbreakerThisTurn &&
+    gameState.selectedPieceIndex !== null &&
+    currentPlayer.positions[gameState.selectedPieceIndex]
+      ? getWallGoV2BreakableMoves(
+          currentPlayer.positions[gameState.selectedPieceIndex],
+          gameState.walls,
+          gameState.players,
+          gameState.boardTheme,
+        )
+      : [];
+
+  const anyPlayerV2BreakMove =
+    isActiveWallGoV2 &&
+    currentPlayer?.hasWallbreaker &&
+    !gameState.usedWallbreakerThisTurn
+      ? currentPlayer.positions.some(
+          (pos) =>
+            getWallGoV2BreakableMoves(
+              pos,
+              gameState.walls,
+              gameState.players,
+              gameState.boardTheme,
+            ).length > 0,
+        )
+      : false;
+
   const isPlayerSuspended =
     isUserTurn &&
     (((gameState.gameMode === "dominio" || gameState.gameMode === "corsa") &&
@@ -2097,7 +2149,9 @@ useEffect(() => {
           gameState.players,
           gameState.boardTheme,
           gameState.gameMode,
-        )) ||
+          gameState.wallGoVersion,
+        ) &&
+        !(isActiveWallGoV2 && anyPlayerV2BreakMove)) ||
       (gameState.gameMode === "dominio" &&
         gameState.turnPhase === "walling" &&
         wallOptions.length === 0 &&
@@ -2106,11 +2160,18 @@ useEffect(() => {
   const mustUseWallbreaker =
     isUserTurn &&
     gameState.gameMode === "dominio" &&
-    currentPlayer.isEnclosed &&
     currentPlayer.hasWallbreaker &&
-    !gameState.usedWallbreakerThisTurn;
-
-  const isStrategyOpen = !!adviceObj || isAdviceLoading;
+    !gameState.usedWallbreakerThisTurn &&
+    (isActiveWallGoV2
+      ? !canPhysicallyMove(
+          currentPlayer,
+          gameState.walls,
+          gameState.players,
+          gameState.boardTheme,
+          gameState.gameMode,
+          gameState.wallGoVersion,
+        ) && anyPlayerV2BreakMove
+      : currentPlayer.isEnclosed);
 
   const isSelectedPieceEnclosed =
     gameState.selectedPieceIndex !== null &&
@@ -2121,10 +2182,28 @@ useEffect(() => {
     ] === currentPlayer.id;
 
   useEffect(() => {
-    if (!isSelectedPieceEnclosed && isWallBreakingMode) {
+    if (!isWallBreakingMode) return;
+    if (isActiveWallGoV2) {
+      if (
+        gameState.turnPhase !== "moving" ||
+        !currentPlayer?.hasWallbreaker ||
+        gameState.selectedPieceIndex === null ||
+        selectedPieceV2BreakMoves.length === 0
+      ) {
+        setIsWallBreakingMode(false);
+      }
+    } else if (!isSelectedPieceEnclosed) {
       setIsWallBreakingMode(false);
     }
-  }, [isSelectedPieceEnclosed, isWallBreakingMode]);
+  }, [
+    isActiveWallGoV2,
+    isSelectedPieceEnclosed,
+    isWallBreakingMode,
+    gameState.turnPhase,
+    currentPlayer?.hasWallbreaker,
+    gameState.selectedPieceIndex,
+    selectedPieceV2BreakMoves.length,
+  ]);
 
   useEffect(() => {
     const isEnded = Boolean(gameState.winner || gameState.status === "ended");
@@ -2600,7 +2679,6 @@ useEffect(() => {
           "wallgo_email",
           "wallgo_tester",
           "wallgo_device_id",
-          "wallgo_strategy_enabled",
           "wallgo_music_volume",
           "wallgo_sfx_volume",
           "wallgo_enableStartingPref",
@@ -2645,8 +2723,6 @@ useEffect(() => {
           if (isMounted) setIsRegistrationOpen(true);
         }
 
-        const savedStrategy = configBatch["wallgo_strategy_enabled"] || localStorage.getItem("wallgo_strategy_enabled");
-        if (savedStrategy !== null && isMounted) setIsStrategyEnabled(savedStrategy === "true");
         const dbVolM = configBatch["wallgo_music_volume"] || localStorage.getItem("wallgo_music_volume") || "100";
         if (isMounted) setMusicVolume(parseInt(dbVolM, 10));
         const dbVolS = configBatch["wallgo_sfx_volume"] || localStorage.getItem("wallgo_sfx_volume") || "100";
@@ -3783,6 +3859,15 @@ useEffect(() => {
       startingPositions[2] = [
         { r: 0, c: 2 }, { r: 0, c: 0 }, { r: 0, c: 1 }, { r: 0, c: 3 }, { r: 0, c: 4 }
       ];
+    } else if (matchData.gameMode === "dominio" && wallGoVersion === "v2" && effectiveTheme === "neon") {
+      startingPositions[1] = [
+        { r: 1, c: 1, pieceType: "round" },
+        { r: 5, c: 5, pieceType: "round" },
+      ];
+      startingPositions[2] = [
+        { r: 1, c: 5, pieceType: "round" },
+        { r: 5, c: 1, pieceType: "round" },
+      ];
     }
 
     const hostName = matchData.myPlayerIndex === 1 ? (userName || "Player 1") : matchData.opponentName;
@@ -3790,6 +3875,10 @@ useEffect(() => {
 
     const isHostAI = isSimulatedAI && matchData.myPlayerIndex === 2;
     const isGuestAI = isSimulatedAI && matchData.myPlayerIndex === 1;
+    const onlineHasWallbreaker =
+      matchData.gameMode === "dominio" && wallGoVersion === "v2"
+        ? wallGoV2Wallbreaker === "always"
+        : !isCorsa && !isAmazons && matchData.gameMode !== "abalone" && matchData.gameMode !== "orbito" && matchData.gameMode !== "shobu" && matchData.gameMode !== "hex" && matchData.gameMode !== "quarto" && matchData.gameMode !== "pylos";
 
     const onlinePlayers: Player[] = [
       {
@@ -3804,7 +3893,7 @@ useEffect(() => {
         score: matchData.gameMode === "baduk" ? 7.5 : 0,
         isEnclosed: false,
         isTrapped: false,
-        hasWallbreaker: !isCorsa && !isAmazons && matchData.gameMode !== "abalone" && matchData.gameMode !== "orbito" && matchData.gameMode !== "shobu" && matchData.gameMode !== "hex" && matchData.gameMode !== "quarto" && matchData.gameMode !== "pylos",
+        hasWallbreaker: onlineHasWallbreaker,
         wallsLeft: isCorsa ? 10 : 0,
       },
       {
@@ -3819,7 +3908,7 @@ useEffect(() => {
         score: 0,
         isEnclosed: false,
         isTrapped: false,
-        hasWallbreaker: !isCorsa && !isAmazons && matchData.gameMode !== "abalone" && matchData.gameMode !== "orbito" && matchData.gameMode !== "shobu" && matchData.gameMode !== "hex" && matchData.gameMode !== "quarto" && matchData.gameMode !== "pylos",
+        hasWallbreaker: onlineHasWallbreaker,
         wallsLeft: isCorsa ? 10 : 0,
       }
     ];
@@ -3845,6 +3934,8 @@ useEffect(() => {
       usedWallbreakerThisTurn: false,
       consecutivePasses: 0,
       gameMode: matchData.gameMode,
+      wallGoVersion: matchData.gameMode === "dominio" ? wallGoVersion : undefined,
+      wallGoV2Wallbreaker: matchData.gameMode === "dominio" ? wallGoV2Wallbreaker : undefined,
       boardTheme: effectiveTheme,
       corsaAction: isCorsa ? "move" : undefined,
       fugaWallPreview: null,
@@ -4540,9 +4631,6 @@ useEffect(() => {
       updatedQuartoState?: any,
       updatedPylosState?: PylosState
     ) => {
-      setAdviceObj(null);
-      setIsAdviceLoading(false);
-      setAdvicePos({ x: 0, y: 0 });
       setIsWallBreakingMode(false); // Reset wallbreaking mode
 
       if (isPass && gameState.players[gameState.currentPlayerIndex]?.isAI) {
@@ -4581,6 +4669,17 @@ useEffect(() => {
         ? calculateTerritory(gameState.walls, gameState.players, activeTheme, gameState.badukDeadStones, gameState.gameMode) 
         : null;
         
+      if (gameState.gameMode === "dominio" && gameState.wallGoVersion === "v2") {
+        const sealed = autoSealLockedWallGoV2Regions(
+          updatedWalls,
+          updatedPlayers,
+          activeTheme,
+        );
+        if (sealed.sealedCount > 0) {
+          updatedWalls = sealed.walls;
+        }
+      }
+
       const territory = calculateTerritory(
         updatedWalls,
         updatedPlayers,
@@ -4633,6 +4732,7 @@ useEffect(() => {
             updatedPlayers,
             activeTheme,
             gameState.gameMode,
+            gameState.wallGoVersion,
           ),
         };
       });
@@ -4705,7 +4805,7 @@ useEffect(() => {
       }
 
       let dominioWinnerId: PlayerId | "draw" | null = null;
-      if (!isAmazons && !isCorsa && gameState.gameMode !== "domineering" && gameState.gameMode !== "abalone" && gameState.gameMode !== "hex" && gameState.gameMode !== "pente" && gameState.gameMode !== "orbito" && gameState.gameMode !== "shobu" && gameState.gameMode !== "yinsh" && gameState.gameMode !== "onitama" && gameState.gameMode !== "baduk" && gameState.gameMode !== "chain_triangle" && gameState.gameMode !== "quarto" && gameState.gameMode !== "pylos") {
+      if (!isAmazons && !isCorsa && !(gameState.gameMode === "dominio" && gameState.wallGoVersion === "v2") && gameState.gameMode !== "domineering" && gameState.gameMode !== "abalone" && gameState.gameMode !== "hex" && gameState.gameMode !== "pente" && gameState.gameMode !== "orbito" && gameState.gameMode !== "shobu" && gameState.gameMode !== "yinsh" && gameState.gameMode !== "onitama" && gameState.gameMode !== "baduk" && gameState.gameMode !== "chain_triangle" && gameState.gameMode !== "quarto" && gameState.gameMode !== "pylos") {
         const activePlayers = playersWithStats.filter((p) => !p.isTrapped);
         if (activePlayers.length === 1 && playersWithStats.length === 2) {
           dominioWinnerId = activePlayers[0].id;
@@ -4730,7 +4830,22 @@ useEffect(() => {
             playersWithStats,
             activeTheme,
             gameState.gameMode,
-          ) && !p.hasWallbreaker,
+            gameState.wallGoVersion,
+          ) &&
+          !(
+            gameState.gameMode === "dominio" &&
+            gameState.wallGoVersion === "v2" &&
+            p.hasWallbreaker &&
+            canPlayerMove(
+              p,
+              updatedWalls,
+              playersWithStats,
+              activeTheme,
+              gameState.gameMode,
+              gameState.wallGoVersion,
+            )
+          ) &&
+          !p.hasWallbreaker,
       );
       const allEnclosed = playersWithStats.every((p) => p.isEnclosed);
       const everyonePassed = nextPassCount >= playersWithStats.length;
@@ -4812,6 +4927,24 @@ useEffect(() => {
           (p) => (p.score || 0) === maxScore,
         );
         const isDraw = winners.length > 1;
+        let v2TieBreakWin = false;
+        let dominioResolvedWinner: PlayerId | "draw" = isDraw
+          ? (playersWithStats.filter(p => !p.isTrapped).length === 1 ? playersWithStats.find(p => !p.isTrapped)!.id : "draw")
+          : winners[0].id;
+        if (gameState.gameMode === "dominio" && gameState.wallGoVersion === "v2" && isDraw) {
+          const maxRoom = Math.max(
+            ...winners.map((w) => territory.maxRegionScores?.[w.id] || 0),
+          );
+          const roomWinners = winners.filter(
+            (w) => (territory.maxRegionScores?.[w.id] || 0) === maxRoom,
+          );
+          if (roomWinners.length === 1) {
+            dominioResolvedWinner = roomWinners[0].id;
+            v2TieBreakWin = true;
+          } else {
+            dominioResolvedWinner = "draw";
+          }
+        }
         const winnerId: PlayerId | "draw" =
           gameState.gameMode === "pylos"
             ? (updatedPylosState || gameState.pylosState)?.winner!
@@ -4847,9 +4980,7 @@ useEffect(() => {
                          ? territory.hexWinner!
                          : dominioWinnerId !== null
                            ? dominioWinnerId
-                           : isDraw
-                             ? (playersWithStats.filter(p => !p.isTrapped).length === 1 ? playersWithStats.find(p => !p.isTrapped)!.id : "draw")
-                             : winners[0].id;
+                           : dominioResolvedWinner;
 
         const isWin = onlineMatchSession ? winnerId === onlineMatchSession.myPlayerIndex : winnerId === 1;
         const isLoss = onlineMatchSession ? (winnerId !== "draw" && winnerId !== onlineMatchSession.myPlayerIndex) : (winnerId !== "draw" && winnerId !== 1);
@@ -5501,6 +5632,8 @@ useEffect(() => {
           turnCount: prev.turnCount + 1,
           lastMovedPlayerId: gameState.players[gameState.currentPlayerIndex]?.id,
           territoryMap: prev.gameMode === "corsa" ? {} : territory.territoryMap,
+          tieBreakWin: v2TieBreakWin,
+          maxRegionScores: territory.maxRegionScores,
           consecutivePasses: nextPassCount,
           matchResult: { pointsEarned: finalPointsEarned, earnedBadges },
           ...(updatedYinshState && { yinshState: updatedYinshState }),
@@ -6748,6 +6881,15 @@ useEffect(() => {
 
     if (pieceIdx === null) return;
     const oldPos = player.positions[pieceIdx];
+    if (
+      gameState.gameMode === "dominio" &&
+      gameState.wallGoVersion === "v2" &&
+      oldPos &&
+      oldPos.r === p.r &&
+      oldPos.c === p.c
+    ) {
+      return;
+    }
 
     const path = findPath(
       oldPos,
@@ -6764,7 +6906,11 @@ useEffect(() => {
         const nPlayers = prev.players.map((pl) => {
           if (pl.id === player.id) {
             const nPos = [...pl.positions];
-            nPos[pieceIdx] = { ...path[1], id: nPos[pieceIdx]?.id };
+            nPos[pieceIdx] = {
+              ...path[1],
+              id: nPos[pieceIdx]?.id,
+              pieceType: nPos[pieceIdx]?.pieceType,
+            };
             return { ...pl, positions: nPos };
           }
           return pl;
@@ -6776,7 +6922,11 @@ useEffect(() => {
         const nPlayers = gameState.players.map((pl) => {
           if (pl.id === player.id) {
             const nPos = [...pl.positions];
-            nPos[pieceIdx] = { ...p, id: nPos[pieceIdx]?.id };
+            nPos[pieceIdx] = {
+              ...p,
+              id: nPos[pieceIdx]?.id,
+              pieceType: nPos[pieceIdx]?.pieceType,
+            };
             return { ...pl, positions: nPos };
           }
           return pl;
@@ -6812,7 +6962,11 @@ useEffect(() => {
     const nPlayers = gameState.players.map((pl) => {
       if (pl.id === player.id) {
         const nPos = [...pl.positions];
-        nPos[pieceIdx] = { ...p, id: nPos[pieceIdx]?.id };
+        nPos[pieceIdx] = {
+          ...p,
+          id: nPos[pieceIdx]?.id,
+          pieceType: nPos[pieceIdx]?.pieceType,
+        };
         return { ...pl, positions: nPos };
       }
       return pl;
@@ -7552,6 +7706,8 @@ useEffect(() => {
           newWalls,
           gameState.players,
           gameState.boardTheme,
+          gameState.gameMode,
+          gameState.wallGoVersion,
         ),
       };
     });
@@ -7566,9 +7722,102 @@ useEffect(() => {
     setIsWallBreakingMode(false);
   };
 
+  const handleWallGoV2BreakMove = (
+    dest: Point,
+    wallToBreak: { r1: number; c1: number; r2: number; c2: number },
+  ) => {
+    if (
+      gameState.status !== "playing" ||
+      gameState.winner ||
+      gameState.gameMode !== "dominio" ||
+      gameState.wallGoVersion !== "v2" ||
+      gameState.turnPhase !== "moving" ||
+      gameState.selectedPieceIndex === null ||
+      (onlineMatchSession &&
+        gameState.currentPlayerIndex !== onlineMatchSession.myPlayerIndex - 1)
+    )
+      return;
+
+    const activePlayer = gameState.players[gameState.currentPlayerIndex];
+    if (
+      !activePlayer ||
+      !activePlayer.hasWallbreaker ||
+      gameState.usedWallbreakerThisTurn
+    )
+      return;
+
+    const pieceIdx = gameState.selectedPieceIndex;
+    const newWalls = removeWall(
+      gameState.walls,
+      wallToBreak.r1,
+      wallToBreak.c1,
+      wallToBreak.r2,
+      wallToBreak.c2,
+    );
+
+    const movedPlayers = gameState.players.map((pl) => {
+      if (pl.id === activePlayer.id) {
+        const nPos = [...pl.positions];
+        nPos[pieceIdx] = {
+          ...dest,
+          id: nPos[pieceIdx]?.id,
+          pieceType: nPos[pieceIdx]?.pieceType,
+        };
+        return { ...pl, positions: nPos, hasWallbreaker: false };
+      }
+      return pl;
+    });
+
+    if (sfxVolume > 0) SoundManager.playPlaceWall();
+
+    const territory = calculateTerritory(
+      newWalls,
+      movedPlayers,
+      gameState.boardTheme,
+    );
+    const nPlayers = movedPlayers.map((pl) => ({
+      ...pl,
+      score: territory.scores[pl.id],
+      isEnclosed: territory.enclosed[pl.id],
+      isTrapped: !canPlayerMove(
+        pl,
+        newWalls,
+        movedPlayers,
+        gameState.boardTheme,
+        gameState.gameMode,
+        gameState.wallGoVersion,
+      ),
+    }));
+
+    setIsWallBreakingMode(false);
+
+    if (
+      gameState.turnCount === 0 ||
+      getWallOptions(
+        dest,
+        newWalls,
+        gameState.boardTheme,
+        nPlayers,
+        gameState.gameMode,
+      ).length === 0
+    ) {
+      advanceTurn(newWalls, nPlayers, false);
+    } else {
+      setGameState((prev) => ({
+        ...prev,
+        walls: newWalls,
+        players: nPlayers,
+        usedWallbreakerThisTurn: true,
+        turnPhase: "walling",
+        moveBackupPos: null,
+        territoryMap: territory.territoryMap,
+      }));
+    }
+  };
+
   // Auto-pass per i giocatori umani se sono completamente bloccati e non hanno il wallbreaker
   useEffect(() => {
-    if (isPlayerSuspended && !isStrategyOpen) {
+    if (isPlayerSuspended) {
       Logger.info(
         `Player ${currentPlayer.id} is suspended (trapped). Auto-passing.`,
       );
@@ -7577,7 +7826,7 @@ useEffect(() => {
       }, 1500); // Ridotto a 1.5s per maggiore reattività
       return () => clearTimeout(timeout);
     }
-  }, [isPlayerSuspended, isStrategyOpen, advanceTurn, currentPlayer?.id]);
+  }, [isPlayerSuspended, advanceTurn, currentPlayer?.id]);
 
   useEffect(() => {
     const p = gameState.players[gameState.currentPlayerIndex];
@@ -7594,7 +7843,6 @@ useEffect(() => {
       gameState.quartoState?.winner ||
       gameState.pylosState?.winner ||
       aiRunningRef.current ||
-      isStrategyOpen ||
       (gameState.gameMode === "baduk" && gameState.futureStates && gameState.futureStates.length > 0)
     )
       return;
@@ -8183,6 +8431,10 @@ useEffect(() => {
                         {
                           ...pos,
                           id: `piece-ai-${Math.random().toString(36).substr(2, 9)}`,
+                          pieceType:
+                            prev.gameMode === "dominio" && prev.wallGoVersion === "v2"
+                              ? getNextWallGoV2PieceType(p.positions, prev.players.length)
+                              : undefined,
                         },
                       ],
                     }
@@ -8210,6 +8462,7 @@ useEffect(() => {
             });
           } else if (gameState.turnPhase === "moving") {
             if (
+              gameState.wallGoVersion !== "v2" &&
               p.hasWallbreaker &&
               !gameState.usedWallbreakerThisTurn &&
               (!canPhysicallyMove(
@@ -8217,6 +8470,8 @@ useEffect(() => {
                 gameState.walls,
                 gameState.players,
                 gameState.boardTheme,
+                gameState.gameMode,
+                gameState.wallGoVersion,
               ) ||
                 p.isEnclosed)
             ) {
@@ -8548,12 +8803,24 @@ useEffect(() => {
                 : getBestMoveForAI(gameState, p.id);
             if (act) {
               const startPos = p.positions[act.pieceIdx];
+              const baseWalls = act.breakWall
+                ? removeWall(
+                    gameState.walls,
+                    act.breakWall.r1,
+                    act.breakWall.c1,
+                    act.breakWall.r2,
+                    act.breakWall.c2,
+                  )
+                : gameState.walls;
+              if (act.breakWall && sfxVolume > 0) {
+                SoundManager.playPlaceWall();
+              }
               const path = isAmazons
                 ? null
                 : findPath(
                     startPos,
                     act.movePos,
-                    gameState.walls,
+                    baseWalls,
                     gameState.players,
                     2,
                     gameState.boardTheme,
@@ -8565,19 +8832,31 @@ useEffect(() => {
                   const nPlayers = prev.players.map((pl) => {
                     if (pl.id === p.id) {
                       const nPos = [...pl.positions];
-                      nPos[act.pieceIdx] = path[1];
-                      return { ...pl, positions: nPos };
+                      nPos[act.pieceIdx] = {
+                        ...path[1],
+                        id: startPos?.id,
+                        pieceType: startPos?.pieceType,
+                      };
+                      return {
+                        ...pl,
+                        positions: nPos,
+                        hasWallbreaker: act.breakWall ? false : pl.hasWallbreaker,
+                      };
                     }
                     return pl;
                   });
-                  return { ...prev, players: nPlayers };
+                  return { ...prev, walls: baseWalls, players: nPlayers };
                 });
 
                 setTimeout(() => {
                   const nPlayers = gameState.players.map((pl) => {
                     if (pl.id === p.id) {
                       const nPos = [...pl.positions];
-                      nPos[act.pieceIdx] = act.movePos;
+                      nPos[act.pieceIdx] = {
+                        ...act.movePos,
+                        id: startPos?.id,
+                        pieceType: startPos?.pieceType,
+                      };
                       if (
                         gameState.gameMode === "corsa" &&
                         act.fugaWallTarget
@@ -8588,7 +8867,11 @@ useEffect(() => {
                           wallsLeft: (pl.wallsLeft || 0) - 1,
                         };
                       }
-                      return { ...pl, positions: nPos };
+                      return {
+                        ...pl,
+                        positions: nPos,
+                        hasWallbreaker: act.breakWall ? false : pl.hasWallbreaker,
+                      };
                     }
                     return pl;
                   });
@@ -8646,16 +8929,24 @@ useEffect(() => {
                       return; // Prevent running cleanup below
                     }
                   } else {
-                    if (gameState.usedWallbreakerThisTurn || !act.wallTarget) {
-                      advanceTurn(gameState.walls, nPlayers, false);
+                    if (
+                      (gameState.wallGoVersion !== "v2" &&
+                        gameState.usedWallbreakerThisTurn) ||
+                      !act.wallTarget
+                    ) {
+                      advanceTurn(baseWalls, nPlayers, false);
                       aiRunningRef.current = false;
                       setIsAIThinking(false);
                     } else {
-                      setGameState((prev) => ({ ...prev, players: nPlayers }));
+                      setGameState((prev) => ({
+                        ...prev,
+                        walls: baseWalls,
+                        players: nPlayers,
+                      }));
                       setTimeout(() => {
                         advanceTurn(
                           [
-                            ...gameState.walls,
+                            ...baseWalls,
                             {
                               id: serializeWall(
                                 act.movePos.r,
@@ -8685,7 +8976,11 @@ useEffect(() => {
                 const nPlayers = gameState.players.map((pl) => {
                   if (pl.id === p.id) {
                     const nPos = [...pl.positions];
-                    nPos[act.pieceIdx] = act.movePos;
+                    nPos[act.pieceIdx] = {
+                      ...act.movePos,
+                      id: startPos?.id,
+                      pieceType: startPos?.pieceType,
+                    };
                     if (gameState.gameMode === "corsa" && act.fugaWallTarget) {
                       return {
                         ...pl,
@@ -8693,7 +8988,11 @@ useEffect(() => {
                         wallsLeft: (pl.wallsLeft || 0) - 1,
                       };
                     }
-                    return { ...pl, positions: nPos };
+                    return {
+                      ...pl,
+                      positions: nPos,
+                      hasWallbreaker: act.breakWall ? false : pl.hasWallbreaker,
+                    };
                   }
                   return pl;
                 });
@@ -8753,16 +9052,24 @@ useEffect(() => {
                     return; // Prevent running cleanup below
                   }
                 } else {
-                  if (gameState.usedWallbreakerThisTurn || !act.wallTarget) {
-                    advanceTurn(gameState.walls, nPlayers, false);
+                  if (
+                    (gameState.wallGoVersion !== "v2" &&
+                      gameState.usedWallbreakerThisTurn) ||
+                    !act.wallTarget
+                  ) {
+                    advanceTurn(baseWalls, nPlayers, false);
                     aiRunningRef.current = false;
                     setIsAIThinking(false);
                   } else {
-                    setGameState((prev) => ({ ...prev, players: nPlayers }));
+                    setGameState((prev) => ({
+                      ...prev,
+                      walls: baseWalls,
+                      players: nPlayers,
+                    }));
                     setTimeout(() => {
                       advanceTurn(
                         [
-                          ...gameState.walls,
+                          ...baseWalls,
                           {
                             id: serializeWall(
                               act.movePos.r,
@@ -8834,7 +9141,6 @@ useEffect(() => {
     gameState.winner,
     gameState.usedWallbreakerThisTurn,
     advanceTurn,
-    isStrategyOpen,
     boardTheme,
     gameState.orbitoPhase,
     gameState.yinshState?.phase,
@@ -8846,64 +9152,6 @@ useEffect(() => {
     gameState.pylosState?.reserve[2],
     onlineMatchSession,
   ]);
-
-  // Nuova funzione fetchAdvice completamente locale
-  const fetchAdvice = async () => {
-    if (isAdviceLoading || !isUserTurn) return;
-
-    setIsAdviceLoading(true);
-    setAdviceObj(null);
-    Logger.info("Calcolo strategia locale...");
-
-    try {
-      const res = await getStrategyAdvice(gameState, language);
-      setAdviceObj(res);
-      Logger.info("Strategia calcolata.");
-    } catch (e: any) {
-      Logger.error("Errore strategia", e);
-      setAdviceObj({
-        text:
-          language === "it"
-            ? `Errore tattico. Riprova.`
-            : `Tactical error. Try again.`,
-      });
-    } finally {
-      setIsAdviceLoading(false);
-    }
-  };
-
-  const closeAdvice = (e?: any) => {
-    if (e?.stopPropagation) e.stopPropagation();
-    setAdviceObj(null);
-    setIsAdviceLoading(false);
-    setAdvicePos({ x: 0, y: 0 });
-  };
-
-  const onAdvicePointerDown = (e: React.PointerEvent) => {
-    setIsDraggingAdvice(true);
-    dragStartRef.current = {
-      x: e.clientX,
-      y: e.clientY,
-      startX: advicePos.x,
-      startY: advicePos.y,
-    };
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
-  };
-
-  const onAdvicePointerMove = (e: React.PointerEvent) => {
-    if (!isDraggingAdvice) return;
-    const dx = e.clientX - dragStartRef.current.x;
-    const dy = e.clientY - dragStartRef.current.y;
-    setAdvicePos({
-      x: dragStartRef.current.startX + dx,
-      y: dragStartRef.current.startY + dy,
-    });
-  };
-
-  const onAdvicePointerUp = (e: React.PointerEvent) => {
-    setIsDraggingAdvice(false);
-    (e.target as HTMLElement).releasePointerCapture(e.pointerId);
-  };
 
   if (isSplashActive) {
     return <SplashScreen onFinish={() => setIsSplashActive(false)} />;
@@ -8968,26 +9216,28 @@ useEffect(() => {
         <div className="flex-1 min-h-0 flex flex-col w-full max-w-sm mx-auto overflow-y-auto no-scrollbar py-1 sm:py-2">
           {setupView === "grid" ? (
             <>
-              <div className="w-full flex items-center justify-between p-2.5 bg-slate-900/40 rounded-[1.5rem] border border-white/5 backdrop-blur-xl shadow-2xl shrink-0 mb-3 gap-2">
+              <div className="w-full flex items-center justify-between p-2 sm:p-2.5 bg-slate-900/40 rounded-[1.5rem] border border-white/5 backdrop-blur-xl shadow-2xl shrink-0 mb-3 gap-1.5 sm:gap-2">
                 <div
-                  className="flex items-center gap-2 pl-1 cursor-pointer min-w-0"
+                  className="flex items-center gap-1.5 sm:gap-2 pl-1 cursor-pointer min-w-0"
                   onClick={() => {
                     if (userName === "ZioSeb" && userLocation === "Sant'Alfio")
                       setIsAdminStatsOpen(true);
                   }}
                 >
-                  <Logo size={32} />
-                  <h1 className="text-lg sm:text-xl font-black italic text-blue-400 truncate">
+                  <div className="shrink-0">
+                    <Logo size={30} />
+                  </div>
+                  <h1 className="text-[15px] sm:text-xl font-black italic text-blue-400 whitespace-nowrap pr-1.5 tracking-tight">
                     WALL GO AI
                   </h1>
                 </div>
 
-                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <div className="flex items-center gap-1 sm:gap-2 shrink-0">
                   <PWAInstallButton language={language} />
 
                   <button
                     onClick={() => setIsAppSettingsOpen(true)}
-                    className="w-9 h-9 bg-slate-800/80 hover:bg-slate-700/80 rounded-xl border border-white/10 flex items-center justify-center text-slate-300 hover:text-white transition-all shadow-md active:scale-95"
+                    className="w-8 h-8 sm:w-9 sm:h-9 bg-slate-800/80 hover:bg-slate-700/80 rounded-xl border border-white/10 flex items-center justify-center text-slate-300 hover:text-white transition-all shadow-md active:scale-95"
                     title={t.settings}
                     aria-label={t.settings}
                   >
@@ -8997,7 +9247,7 @@ useEffect(() => {
                   {!Capacitor.isNativePlatform() && (
                     <button
                       onClick={toggleFullScreen}
-                      className="px-2.5 py-1.5 bg-slate-800/80 hover:bg-slate-700/80 rounded-xl border border-white/10 flex items-center gap-1.5 text-xs font-bold text-slate-300 hover:text-white transition-all shadow-md active:scale-95"
+                      className="px-2 sm:px-2.5 py-1.5 bg-slate-800/80 hover:bg-slate-700/80 rounded-xl border border-white/10 flex items-center gap-1.5 text-xs font-bold text-slate-300 hover:text-white transition-all shadow-md active:scale-95"
                       title={isFullscreen ? (language === "it" ? "Riduci schermo" : "Exit full screen") : (language === "it" ? "Schermo intero" : "Full screen")}
                       aria-label={isFullscreen ? "Exit full screen" : "Full screen"}
                     >
@@ -9008,12 +9258,12 @@ useEffect(() => {
 
                   <button
                     onClick={() => setIsExitAlertOpen(true)}
-                    className="px-2.5 py-1.5 bg-red-950/40 hover:bg-red-900/60 rounded-xl border border-red-500/30 flex items-center gap-1.5 text-xs font-bold text-red-300 hover:text-white transition-all shadow-md active:scale-95"
+                    className="px-2 sm:px-2.5 py-1.5 bg-red-950/40 hover:bg-red-900/60 rounded-xl border border-red-500/30 flex items-center gap-1 text-xs font-bold text-red-300 hover:text-white transition-all shadow-md active:scale-95"
                     title={language === "it" ? "Esci dall'applicazione" : "Exit application"}
                     aria-label="Exit"
                   >
-                    <LogOut className="w-4 h-4 text-red-400" />
-                    <span className="text-[11px] font-black uppercase tracking-wider">EXIT</span>
+                    <LogOut className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-red-400" />
+                    <span className="text-[10px] sm:text-[11px] font-black uppercase tracking-wider">EXIT</span>
                   </button>
                 </div>
               </div>
@@ -9024,18 +9274,18 @@ useEffect(() => {
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
                     onClick={() => setIsDailyMissionsOpen(true)}
-                    className="flex items-center justify-center py-1.5 px-2 rounded-2xl bg-gradient-to-r from-amber-500/20 to-orange-500/20 hover:from-amber-500/30 hover:to-orange-500/30 border border-amber-500/40 hover:border-amber-400 text-amber-200 active:scale-95 transition-all shadow-[0_0_15px_rgba(245,158,11,0.15)] group min-h-[44px]"
+                    className="flex items-center justify-center py-1.5 px-2.5 rounded-2xl bg-gradient-to-r from-amber-500/20 to-orange-500/20 hover:from-amber-500/30 hover:to-orange-500/30 border border-amber-500/40 hover:border-amber-400 text-amber-200 active:scale-95 transition-all shadow-[0_0_15px_rgba(245,158,11,0.15)] group min-h-[44px]"
                   >
-                    <span className="text-xs sm:text-sm font-black italic tracking-tight leading-[1.15] text-center line-clamp-2 break-words text-wrap">
+                    <span className="text-xs sm:text-sm font-black italic tracking-tight leading-[1.15] text-center line-clamp-2 break-words text-wrap px-1">
                       {(t as any).dailyMissionsButton || "Le missioni di oggi"}
                     </span>
                   </button>
 
                   <button
                     onClick={() => setIsOnlineSearchOpen(true)}
-                    className="flex items-center justify-center py-1.5 px-2 rounded-2xl bg-gradient-to-r from-emerald-500/20 to-teal-500/20 hover:from-emerald-500/30 hover:to-teal-500/30 border border-emerald-500/40 hover:border-emerald-400 text-emerald-200 active:scale-95 transition-all shadow-[0_0_15px_rgba(16,185,129,0.15)] group min-h-[44px]"
+                    className="flex items-center justify-center py-1.5 px-2.5 rounded-2xl bg-gradient-to-r from-emerald-500/20 to-teal-500/20 hover:from-emerald-500/30 hover:to-teal-500/30 border border-emerald-500/40 hover:border-emerald-400 text-emerald-200 active:scale-95 transition-all shadow-[0_0_15px_rgba(16,185,129,0.15)] group min-h-[44px]"
                   >
-                    <span className="text-xs sm:text-sm font-black italic tracking-tight leading-[1.15] text-center line-clamp-2 break-words text-wrap">
+                    <span className="text-xs sm:text-sm font-black italic tracking-tight leading-[1.15] text-center line-clamp-2 break-words text-wrap px-1">
                       {(t as any).searchOnlinePlayerButton || "Cerca giocatore online"}
                     </span>
                   </button>
@@ -9388,13 +9638,19 @@ useEffect(() => {
                               handleGameModeChange(wallGo.m as GameMode);
                               setSetupView("details");
                             }}
-                            className={`rounded-2xl shrink-0 p-4 flex-[1.2] min-h-[76px] flex flex-row items-center gap-4 relative active:scale-95 transition-all outline-none ${wallGo.m === gameMode ? "ring-2 ring-inset ring-white/80 bg-white/10 z-10" : ""} ${wallGo.bg} ${wallGo.shadow}`}
+                            className={`rounded-2xl shrink-0 p-3.5 sm:p-4 flex-[1.2] min-h-[82px] flex flex-row items-center gap-4 relative active:scale-95 transition-all outline-none ${wallGo.m === gameMode ? "ring-2 ring-inset ring-white/80 bg-white/10 z-10" : ""} ${wallGo.bg} ${wallGo.shadow}`}
                           >
                             <div className={`absolute inset-0 bg-gradient-to-t ${wallGo.from} rounded-2xl`}></div>
-                            <div className="text-5xl ml-2 relative z-10">{wallGo.i}</div>
-                            <div className="flex flex-col items-start relative z-10 pt-1">
-                              <span className={`text-xl font-black uppercase tracking-widest text-left ${wallGo.txt}`}>{wallGo.n}</span>
-                              <span className={`text-[10px] mt-1 font-bold uppercase text-left ${wallGo.txtSub}`}>{wallGo.l}</span>
+                            <div className="absolute top-2 right-2.5 z-20 px-2 py-0.5 rounded-md border border-amber-400/50 bg-amber-500/25 text-amber-300 text-[9px] font-black uppercase tracking-wider shadow-sm">
+                              ✨ {(t as any).wallGoHomeV2Badge || "NEW V2"}
+                            </div>
+                            <div className="text-5xl ml-2 relative z-10 shrink-0">{wallGo.i}</div>
+                            <div className="flex flex-col items-start relative z-10 pt-0.5 pr-2 min-w-0">
+                              <span className={`text-xl font-black uppercase tracking-widest text-left leading-tight ${wallGo.txt}`}>{wallGo.n}</span>
+                              <span className={`text-[10px] mt-0.5 font-bold uppercase text-left ${wallGo.txtSub}`}>{wallGo.l}</span>
+                              <span className="text-[10px] mt-1 font-extrabold uppercase tracking-wide text-left text-amber-300/95 leading-tight">
+                                {(t as any).wallGoHomeV2Sub || "Includes Wall Go I & Wall Go II"}
+                              </span>
                             </div>
                           </button>
 
@@ -9582,7 +9838,7 @@ useEffect(() => {
                 {/* Title and Icon Area */}
                 <div className="flex flex-col items-center justify-center relative w-full mb-1 sm:mb-2 z-0">
                   <span
-                    className={`text-2xl sm:text-3xl font-black italic truncate w-full text-center px-4 tracking-tight drop-shadow-md mb-2 sm:mb-4 ${gameMode === "stratego" ? "text-amber-400" : gameMode === "quarto" ? "text-indigo-400" : gameMode === "pylos" ? "text-sky-400" : gameMode === "corsa" ? "text-orange-400" : gameMode === "amazons" ? "text-purple-400" : gameMode === "domineering" ? "text-rose-400" : gameMode === "abalone" ? "text-slate-200" : gameMode === "hex" ? "text-fuchsia-400" : gameMode === "orbito" ? "text-pink-400" : gameMode === "pente" ? "text-teal-400" : gameMode === "chain_triangle" ? "text-yellow-400" : gameMode === "shobu" ? "text-cyan-400" : gameMode === "yinsh" ? "text-emerald-400" : gameMode === "onitama" ? "text-red-400" : "text-blue-400"}`}
+                    className={`text-2xl sm:text-3xl font-black italic truncate w-full text-center px-4 tracking-tight drop-shadow-md mb-2 sm:mb-4 ${gameMode === "stratego" ? "text-amber-400" : gameMode === "quarto" ? "text-indigo-400" : gameMode === "pylos" ? "text-sky-400" : gameMode === "corsa" ? "text-orange-400" : gameMode === "amazons" ? "text-purple-400" : gameMode === "domineering" ? "text-rose-400" : gameMode === "abalone" ? "text-slate-200" : gameMode === "hex" ? "text-fuchsia-400" : gameMode === "orbito" ? "text-pink-400" : gameMode === "pente" ? "text-teal-400" : gameMode === "chain_triangle" ? "text-yellow-400" : gameMode === "shobu" ? "text-cyan-400" : gameMode === "yinsh" ? "text-emerald-400" : gameMode === "onitama" ? "text-red-400" : wallGoVersion === "v2" ? "text-amber-400" : "text-blue-400"}`}
                   >
                     {gameMode === "stratego"
                       ? "STRATEGO"
@@ -9614,16 +9870,18 @@ useEffect(() => {
                                                 ? "ONITAMA"
                                                 : gameMode === "baduk"
                                                   ? "BADUK / GO"
-                                                  : "WALL GO AI"}
+                                                  : wallGoVersion === "v2"
+                                                    ? "WALL GO II"
+                                                    : "WALL GO AI"}
                   </span>
 
                   <div className="flex justify-center shrink-0">
                     <div
-                      className={`w-14 h-14 sm:w-20 sm:h-20 rounded-2xl sm:rounded-[1.5rem] border-2 sm:border-[3px] flex items-center justify-center text-4xl sm:text-5xl shadow-2xl relative overflow-hidden ${gameMode === "stratego" ? "bg-amber-600/20 border-amber-500/80 text-amber-400 shadow-[0_0_25px_rgba(245,158,11,0.3)]" : gameMode === "quarto" ? "bg-indigo-600/20 border-indigo-500/80 text-indigo-400 shadow-[0_0_25px_rgba(99,102,241,0.3)]" : gameMode === "pylos" ? "bg-sky-600/20 border-sky-500/80 text-sky-400 shadow-[0_0_25px_rgba(14,165,233,0.3)]" : gameMode === "baduk" ? "bg-amber-600/20 border-amber-500/80 text-amber-300 shadow-[0_0_25px_rgba(245,158,11,0.3)]" : gameMode === "corsa" ? "bg-orange-600/20 border-orange-500/80 text-orange-400 shadow-[0_0_25px_rgba(249,115,22,0.3)]" : gameMode === "amazons" ? "bg-purple-600/20 border-purple-500/80 text-purple-400 shadow-[0_0_25px_rgba(168,85,247,0.3)]" : gameMode === "domineering" ? "bg-rose-600/20 border-rose-500/80 text-rose-400 shadow-[0_0_25px_rgba(244,63,94,0.3)]" : gameMode === "abalone" ? "bg-slate-700/80 border-slate-400/80 text-slate-200 shadow-[0_0_25px_rgba(148,163,184,0.3)]" : gameMode === "hex" ? "bg-fuchsia-600/20 border-fuchsia-500/80 text-fuchsia-400 shadow-[0_0_25px_rgba(217,70,239,0.3)]" : gameMode === "orbito" ? "bg-pink-600/20 border-pink-500/80 text-pink-400 shadow-[0_0_25px_rgba(236,72,153,0.3)]" : gameMode === "pente" ? "bg-teal-900/30 border-teal-500/80 text-teal-400 shadow-[0_0_25px_rgba(20,184,166,0.3)]" : gameMode === "chain_triangle" ? "bg-yellow-600/20 border-yellow-500/80 text-yellow-400 shadow-[0_0_25px_rgba(250,204,21,0.3)]" : gameMode === "shobu" ? "bg-cyan-600/20 border-cyan-500/80 text-cyan-400 shadow-[0_0_25px_rgba(6,182,212,0.3)]" : gameMode === "yinsh" ? "bg-emerald-600/20 border-emerald-500/80 text-emerald-400 shadow-[0_0_25px_rgba(16,185,129,0.3)]" : gameMode === "onitama" ? "bg-red-900/30 border-red-500/80 text-red-400 shadow-[0_0_25px_rgba(239,68,68,0.3)]" : "bg-blue-600/10 border-blue-500/60 shadow-[0_0_25px_rgba(59,130,246,0.3)]"}`}
+                      className={`w-14 h-14 sm:w-20 sm:h-20 rounded-2xl sm:rounded-[1.5rem] border-2 sm:border-[3px] flex items-center justify-center text-4xl sm:text-5xl shadow-2xl relative overflow-hidden ${gameMode === "stratego" ? "bg-amber-600/20 border-amber-500/80 text-amber-400 shadow-[0_0_25px_rgba(245,158,11,0.3)]" : gameMode === "quarto" ? "bg-indigo-600/20 border-indigo-500/80 text-indigo-400 shadow-[0_0_25px_rgba(99,102,241,0.3)]" : gameMode === "pylos" ? "bg-sky-600/20 border-sky-500/80 text-sky-400 shadow-[0_0_25px_rgba(14,165,233,0.3)]" : gameMode === "baduk" ? "bg-amber-600/20 border-amber-500/80 text-amber-300 shadow-[0_0_25px_rgba(245,158,11,0.3)]" : gameMode === "corsa" ? "bg-orange-600/20 border-orange-500/80 text-orange-400 shadow-[0_0_25px_rgba(249,115,22,0.3)]" : gameMode === "amazons" ? "bg-purple-600/20 border-purple-500/80 text-purple-400 shadow-[0_0_25px_rgba(168,85,247,0.3)]" : gameMode === "domineering" ? "bg-rose-600/20 border-rose-500/80 text-rose-400 shadow-[0_0_25px_rgba(244,63,94,0.3)]" : gameMode === "abalone" ? "bg-slate-700/80 border-slate-400/80 text-slate-200 shadow-[0_0_25px_rgba(148,163,184,0.3)]" : gameMode === "hex" ? "bg-fuchsia-600/20 border-fuchsia-500/80 text-fuchsia-400 shadow-[0_0_25px_rgba(217,70,239,0.3)]" : gameMode === "orbito" ? "bg-pink-600/20 border-pink-500/80 text-pink-400 shadow-[0_0_25px_rgba(236,72,153,0.3)]" : gameMode === "pente" ? "bg-teal-900/30 border-teal-500/80 text-teal-400 shadow-[0_0_25px_rgba(20,184,166,0.3)]" : gameMode === "chain_triangle" ? "bg-yellow-600/20 border-yellow-500/80 text-yellow-400 shadow-[0_0_25px_rgba(250,204,21,0.3)]" : gameMode === "shobu" ? "bg-cyan-600/20 border-cyan-500/80 text-cyan-400 shadow-[0_0_25px_rgba(6,182,212,0.3)]" : gameMode === "yinsh" ? "bg-emerald-600/20 border-emerald-500/80 text-emerald-400 shadow-[0_0_25px_rgba(16,185,129,0.3)]" : gameMode === "onitama" ? "bg-red-900/30 border-red-500/80 text-red-400 shadow-[0_0_25px_rgba(239,68,68,0.3)]" : wallGoVersion === "v2" ? "bg-amber-600/15 border-amber-500/70 shadow-[0_0_25px_rgba(245,158,11,0.3)]" : "bg-blue-600/10 border-blue-500/60 shadow-[0_0_25px_rgba(59,130,246,0.3)]"}`}
                     >
                       {/* Inner glow */}
                       <div
-                        className={`absolute inset-0 bg-gradient-to-tr opacity-30 ${gameMode === "stratego" ? "from-amber-500 to-transparent" : gameMode === "quarto" ? "from-indigo-500 to-transparent" : gameMode === "pylos" ? "from-sky-500 to-transparent" : gameMode === "baduk" ? "from-amber-500 to-transparent" : gameMode === "corsa" ? "from-orange-500 to-transparent" : gameMode === "amazons" ? "from-purple-500 to-transparent" : gameMode === "domineering" ? "from-rose-500 to-transparent" : gameMode === "abalone" ? "from-slate-400 to-transparent" : gameMode === "hex" ? "from-fuchsia-500 to-transparent" : gameMode === "orbito" ? "from-pink-500 to-transparent" : gameMode === "pente" ? "from-teal-500 to-transparent" : gameMode === "chain_triangle" ? "from-yellow-500 to-transparent" : gameMode === "shobu" ? "from-cyan-500 to-transparent" : gameMode === "yinsh" ? "from-emerald-500 to-transparent" : gameMode === "onitama" ? "from-red-500 to-transparent" : "from-blue-500 to-transparent"}`}
+                        className={`absolute inset-0 bg-gradient-to-tr opacity-30 ${gameMode === "stratego" ? "from-amber-500 to-transparent" : gameMode === "quarto" ? "from-indigo-500 to-transparent" : gameMode === "pylos" ? "from-sky-500 to-transparent" : gameMode === "baduk" ? "from-amber-500 to-transparent" : gameMode === "corsa" ? "from-orange-500 to-transparent" : gameMode === "amazons" ? "from-purple-500 to-transparent" : gameMode === "domineering" ? "from-rose-500 to-transparent" : gameMode === "abalone" ? "from-slate-400 to-transparent" : gameMode === "hex" ? "from-fuchsia-500 to-transparent" : gameMode === "orbito" ? "from-pink-500 to-transparent" : gameMode === "pente" ? "from-teal-500 to-transparent" : gameMode === "chain_triangle" ? "from-yellow-500 to-transparent" : gameMode === "shobu" ? "from-cyan-500 to-transparent" : gameMode === "yinsh" ? "from-emerald-500 to-transparent" : gameMode === "onitama" ? "from-red-500 to-transparent" : wallGoVersion === "v2" ? "from-amber-500 to-transparent" : "from-blue-500 to-transparent"}`}
                       ></div>
 
                       <div className="relative z-10 flex items-center justify-center">
@@ -9937,6 +10195,101 @@ useEffect(() => {
                   </>
                 ) : (
                   <>
+                {gameMode === "dominio" && (
+                  <div className="space-y-2.5">
+                    <div className="space-y-1.5">
+                      <label className="text-[9px] font-black text-slate-500 uppercase px-1 tracking-widest">
+                        {(t as any).wallGoVersionLabel || "Wall Go Version"}
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          onClick={() => {
+                            setWallGoVersion("v1");
+                            localStorage.setItem("wallgo_version", "v1");
+                          }}
+                          className={`py-2 px-2 rounded-xl border text-center transition-all active:scale-95 ${
+                            wallGoVersion === "v1"
+                              ? "bg-blue-600/90 border-blue-400 text-white shadow-lg shadow-blue-500/20"
+                              : "bg-slate-800 border-white/5 text-slate-400 hover:text-white"
+                          }`}
+                        >
+                          <div className="text-xs font-black tracking-tight">
+                            {(t as any).wallGoV1Title || "Wall Go I"}
+                          </div>
+                          <div className="text-[9px] font-bold opacity-80">
+                            {(t as any).wallGoV1Sub || "Classic"}
+                          </div>
+                        </button>
+                        <button
+                          onClick={() => {
+                            setWallGoVersion("v2");
+                            localStorage.setItem("wallgo_version", "v2");
+                          }}
+                          className={`py-2 px-2 rounded-xl border text-center transition-all active:scale-95 ${
+                            wallGoVersion === "v2"
+                              ? "bg-amber-600/90 border-amber-400 text-white shadow-lg shadow-amber-500/20"
+                              : "bg-slate-800 border-white/5 text-slate-400 hover:text-white"
+                          }`}
+                        >
+                          <div className="text-xs font-black tracking-tight">
+                            {(t as any).wallGoV2Title || "Wall Go II"}
+                          </div>
+                          <div className="text-[9px] font-bold opacity-80">
+                            {(t as any).wallGoV2Sub || "Season 3"}
+                          </div>
+                        </button>
+                      </div>
+                      <p className="text-[10px] text-slate-400 leading-snug px-1">
+                        {wallGoVersion === "v2"
+                          ? (t as any).wallGoV2Summary
+                          : (t as any).wallGoV1Summary}
+                      </p>
+                    </div>
+
+                    {wallGoVersion === "v2" && (
+                      <div className="space-y-1.5">
+                        <label className="text-[9px] font-black text-amber-400/90 uppercase px-1 tracking-widest">
+                          {(t as any).wallGoV2WbLabel || "Path Wallbreaker 🔨"}
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            onClick={() => {
+                              setWallGoV2Wallbreaker("multiplayer");
+                              localStorage.setItem(
+                                "wallgo_v2_wallbreaker",
+                                "multiplayer",
+                              );
+                            }}
+                            className={`py-2 px-2 rounded-xl text-[10px] font-black border transition-all active:scale-95 ${
+                              wallGoV2Wallbreaker === "multiplayer"
+                                ? "bg-amber-600/80 border-amber-400 text-white"
+                                : "bg-slate-800 border-white/5 text-slate-400 hover:text-white"
+                            }`}
+                          >
+                            {(t as any).wallGoV2WbMulti || "3/4 Players only"}
+                          </button>
+                          <button
+                            onClick={() => {
+                              setWallGoV2Wallbreaker("always");
+                              localStorage.setItem(
+                                "wallgo_v2_wallbreaker",
+                                "always",
+                              );
+                            }}
+                            className={`py-2 px-2 rounded-xl text-[10px] font-black border transition-all active:scale-95 ${
+                              wallGoV2Wallbreaker === "always"
+                                ? "bg-amber-600/80 border-amber-400 text-white"
+                                : "bg-slate-800 border-white/5 text-slate-400 hover:text-white"
+                            }`}
+                          >
+                            {(t as any).wallGoV2WbAlways || "Always active (1v1 too)"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {(gameMode === "dominio" || gameMode === "corsa" || gameMode === "chain_triangle") && (
                   <div className="space-y-1.5">
                     <label className="text-[9px] font-black text-slate-500 uppercase px-1 tracking-widest">
@@ -10371,6 +10724,27 @@ useEffect(() => {
                       ];
                     }
 
+                    const effectiveDominioTheme =
+                      gameMode === "dominio"
+                        ? sanitizeDominioTheme(boardTheme)
+                        : boardTheme;
+                    const isDominioV2Neon2P =
+                      gameMode === "dominio" &&
+                      wallGoVersion === "v2" &&
+                      playerCount === 2 &&
+                      effectiveDominioTheme === "neon";
+
+                    if (isDominioV2Neon2P) {
+                      startingPositions[1] = [
+                        { r: 1, c: 1, pieceType: "round" },
+                        { r: 5, c: 5, pieceType: "round" },
+                      ];
+                      startingPositions[2] = [
+                        { r: 1, c: 5, pieceType: "round" },
+                        { r: 5, c: 1, pieceType: "round" },
+                      ];
+                    }
+
                     const players: Player[] = Array.from({
                       length: playerCount,
                     }).map((_, i) => ({
@@ -10391,7 +10765,8 @@ useEffect(() => {
                         gameMode === "abalone" ||
                         gameMode === "orbito" ||
                         gameMode === "shobu" ||
-                        gameMode === "onitama"
+                        gameMode === "onitama" ||
+                        isDominioV2Neon2P
                           ? (startingPositions[i + 1] || []).map((p) => ({
                               ...p,
                               id: `piece-${i + 1}-${Math.random().toString(36).substr(2, 9)}`,
@@ -10402,18 +10777,20 @@ useEffect(() => {
                       score: gameMode === "baduk" && i !== starterIndex ? 7.5 : 0,
                       isEnclosed: false,
                       hasWallbreaker:
-                        !isCorsa &&
-                        !isAmazons &&
-                        gameMode !== "abalone" &&
-                        gameMode !== "orbito" &&
-                        gameMode !== "shobu" &&
-                        gameMode !== "hex" &&
-                        gameMode !== "pente" &&
-                        gameMode !== "domineering" &&
-                        gameMode !== "chain_triangle" &&
-                        gameMode !== "quarto" &&
-                        gameMode !== "pylos" &&
-                        playerCount > 2,
+                        gameMode === "dominio" && wallGoVersion === "v2"
+                          ? playerCount > 2 || wallGoV2Wallbreaker === "always"
+                          : !isCorsa &&
+                            !isAmazons &&
+                            gameMode !== "abalone" &&
+                            gameMode !== "orbito" &&
+                            gameMode !== "shobu" &&
+                            gameMode !== "hex" &&
+                            gameMode !== "pente" &&
+                            gameMode !== "domineering" &&
+                            gameMode !== "chain_triangle" &&
+                            gameMode !== "quarto" &&
+                            gameMode !== "pylos" &&
+                            playerCount > 2,
                       isTrapped: false,
                       wallsLeft: isCorsa
                         ? playerCount === 2
@@ -10425,6 +10802,8 @@ useEffect(() => {
                     setIsResumedGame(false);
                     setGameState({
                       gameMode,
+                      wallGoVersion: gameMode === "dominio" ? wallGoVersion : undefined,
+                      wallGoV2Wallbreaker: gameMode === "dominio" ? wallGoV2Wallbreaker : undefined,
                       corsaAction: "move",
                       players,
                       walls: [],
@@ -10484,7 +10863,7 @@ useEffect(() => {
                                   : gameMode === "shobu"
                                     ? boardTheme.startsWith("shobu") ? boardTheme : "shobu"
                                     : gameMode === "dominio"
-                                      ? sanitizeDominioTheme(boardTheme)
+                                      ? effectiveDominioTheme
                                       : boardTheme,
                       lastPlacedPiece: null,
                       lastMoveByPlayer: {},
@@ -10668,7 +11047,52 @@ useEffect(() => {
           })()}
         </div>
       ) : (
-        <div className="flex-1 flex flex-col max-w-4xl mx-auto w-full space-y-1 pt-1 relative min-h-0 overflow-hidden">
+        <div
+          onPointerDownCapture={(e) => {
+            if (!e.isPrimary) return;
+            corsaDoubleTapRef.current.downX = e.clientX;
+            corsaDoubleTapRef.current.downY = e.clientY;
+            corsaDoubleTapRef.current.downTime = Date.now();
+          }}
+          onPointerUpCapture={(e) => {
+            if (!e.isPrimary) return;
+            const activeMode = gameState.gameMode || gameMode;
+            if (activeMode !== "corsa" || gameState.status !== "playing" || gameState.winner) return;
+            if (!isUserTurn || (currentPlayer?.wallsLeft || 0) <= 0) return;
+            if ((e.target as HTMLElement | null)?.closest?.("button, a, input, select")) return;
+
+            const ref = corsaDoubleTapRef.current;
+            const moveDist = Math.hypot(e.clientX - ref.downX, e.clientY - ref.downY);
+            const now = Date.now();
+            if (moveDist > 14 || now - ref.downTime > 350) {
+              ref.lastTapTime = 0;
+              return;
+            }
+
+            const sinceLastTap = now - ref.lastTapTime;
+            const tapDist = Math.hypot(e.clientX - ref.lastTapX, e.clientY - ref.lastTapY);
+            if (sinceLastTap > 0 && sinceLastTap <= 320 && tapDist <= 48) {
+              ref.lastTapTime = 0;
+              if (gameState.corsaAction !== "wall") {
+                if (sfxVolume > 0) SoundManager.playMovePiece();
+                setGameState((prev) =>
+                  prev.corsaAction === "wall"
+                    ? prev
+                    : {
+                        ...prev,
+                        corsaAction: "wall",
+                        fugaWallPreview: null,
+                      },
+                );
+              }
+            } else {
+              ref.lastTapTime = now;
+              ref.lastTapX = e.clientX;
+              ref.lastTapY = e.clientY;
+            }
+          }}
+          className="flex-1 flex flex-col max-w-4xl mx-auto w-full space-y-1 pt-1 relative min-h-0 overflow-hidden"
+        >
           <header className="flex items-center justify-between px-2 py-0.5 flex-shrink-0">
             <div className="flex items-center gap-3">
               {gameMode === "corsa" ? (
@@ -10748,8 +11172,8 @@ useEffect(() => {
               ) : (
                 <Logo size={24} />
               )}
-              <div>
-                <h2 className={`text-lg font-black italic leading-none ${gameMode === "corsa" ? "text-orange-400" : gameMode === "amazons" ? "text-purple-400" : gameMode === "domineering" ? "text-rose-400" : gameMode === "abalone" ? "text-slate-300" : gameMode === "hex" ? "text-fuchsia-400" : gameMode === "orbito" ? "text-pink-400" : gameMode === "pente" ? "text-teal-400" : gameMode === "chain_triangle" ? "text-yellow-400" : gameMode === "shobu" ? "text-cyan-400" : gameMode === "yinsh" ? "text-emerald-400" : gameMode === "onitama" ? "text-red-400" : gameMode === "baduk" ? "text-zinc-300" : gameMode === "quarto" ? "text-amber-400" : gameMode === "pylos" ? "text-sky-400" : "text-blue-400"}`}>
+              <div className="min-w-0">
+                <h2 className={`text-sm sm:text-lg font-black italic leading-none whitespace-nowrap pr-1.5 ${gameMode === "corsa" ? "text-orange-400" : gameMode === "amazons" ? "text-purple-400" : gameMode === "domineering" ? "text-rose-400" : gameMode === "abalone" ? "text-slate-300" : gameMode === "hex" ? "text-fuchsia-400" : gameMode === "orbito" ? "text-pink-400" : gameMode === "pente" ? "text-teal-400" : gameMode === "chain_triangle" ? "text-yellow-400" : gameMode === "shobu" ? "text-cyan-400" : gameMode === "yinsh" ? "text-emerald-400" : gameMode === "onitama" ? "text-red-400" : gameMode === "baduk" ? "text-zinc-300" : gameMode === "quarto" ? "text-amber-400" : gameMode === "pylos" ? "text-sky-400" : gameState.wallGoVersion === "v2" ? "text-amber-400" : "text-blue-400"}`}>
                   {gameMode === "corsa"
                     ? "QUORIDOR"
                     : gameMode === "amazons"
@@ -10778,7 +11202,9 @@ useEffect(() => {
                                             ? "QUARTO"
                                             : gameMode === "pylos"
                                               ? "PYLOS"
-                                              : "WALL GO AI"}
+                                              : gameState.wallGoVersion === "v2"
+                                                ? "WALL GO II"
+                                                : "WALL GO AI"}
                 </h2>
               </div>
             </div>
@@ -11689,6 +12115,14 @@ useEffect(() => {
                                   r,
                                   c,
                                   id: `piece-${Math.random().toString(36).substr(2, 9)}`,
+                                  pieceType:
+                                    prev.gameMode === "dominio" &&
+                                    prev.wallGoVersion === "v2"
+                                      ? getNextWallGoV2PieceType(
+                                          p.positions,
+                                          prev.players.length,
+                                        )
+                                      : undefined,
                                 },
                               ],
                             }
@@ -11877,9 +12311,9 @@ useEffect(() => {
                   territoryMap={gameState.territoryMap}
                   isWallBreakingMode={isWallBreakingMode}
                   onBreakWall={handleBreakWall}
+                  wallGoVersion={gameState.wallGoVersion || "v1"}
+                  onWallGoV2BreakMove={handleWallGoV2BreakMove}
                   winner={gameState.winner}
-                  suggestedMove={adviceObj?.suggestedMove}
-                  suggestedWall={adviceObj?.suggestedWall}
                   theme={gameState.boardTheme || boardTheme}
                   status={gameState.status}
                   winningLine={gameState.winningLine}
@@ -12128,6 +12562,18 @@ useEffect(() => {
                        {language === "it" ? "Vittoria per 5 catture (10 Punti)" : "Win by 5 captures (10 Points)"}
                      </p>
                   )}
+                  {gameState.gameMode === "dominio" &&
+                    gameState.wallGoVersion === "v2" &&
+                    gameState.tieBreakWin &&
+                    gameState.winner &&
+                    gameState.winner !== "draw" && (
+                      <p className="text-xs font-bold text-amber-300 mt-2 uppercase text-center bg-amber-500/15 px-3 py-1 rounded-full border border-amber-500/35 w-fit mx-auto">
+                        {((t as any).wallGoV2TieBreakWin || "Tie-break: largest room ({size} cells)").replace(
+                          "{size}",
+                          String(gameState.maxRegionScores?.[gameState.winner as PlayerId] ?? ""),
+                        )}
+                      </p>
+                    )}
                 </div>
 
                 {gameState.matchResult && (
@@ -12676,7 +13122,36 @@ useEffect(() => {
                       </button>
                     )}
 
+                  {isActiveWallGoV2 &&
+                    isUserTurn &&
+                    !isHexDominioTheme(gameState.boardTheme) &&
+                    gameState.turnPhase === "setup" && (
+                      <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-black uppercase tracking-tight">
+                        {getNextWallGoV2PieceType(
+                          currentPlayer.positions,
+                          gameState.players.length,
+                        ) === "square"
+                          ? (t as any).wallGoV2PlaceSquare
+                          : (t as any).wallGoV2PlaceRound}
+                      </span>
+                    )}
+
+                  {isActiveWallGoV2 &&
+                    isUserTurn &&
+                    !isHexDominioTheme(gameState.boardTheme) &&
+                    gameState.turnPhase === "moving" &&
+                    gameState.selectedPieceIndex !== null &&
+                    currentPlayer.positions[gameState.selectedPieceIndex] && (
+                      <span className="px-2.5 py-1 rounded-lg bg-blue-500/15 border border-blue-400/35 text-blue-200 text-[10px] font-black uppercase tracking-tight">
+                        {currentPlayer.positions[gameState.selectedPieceIndex]
+                          .pieceType === "square"
+                          ? (t as any).wallGoV2PieceSquare
+                          : (t as any).wallGoV2PieceRound}
+                      </span>
+                    )}
+
                   {gameMode === "dominio" &&
+                    !isActiveWallGoV2 &&
                     isUserTurn &&
                     gameState.turnPhase === "moving" &&
                     !currentPlayer.isTrapped &&
@@ -12768,13 +13243,20 @@ useEffect(() => {
                     gameState.turnPhase === "moving" &&
                     currentPlayer.hasWallbreaker &&
                     !gameState.usedWallbreakerThisTurn &&
-                    isSelectedPieceEnclosed && (
+                    (isActiveWallGoV2
+                      ? gameState.selectedPieceIndex !== null &&
+                        selectedPieceV2BreakMoves.length > 0
+                      : isSelectedPieceEnclosed) && (
                       <button
                         onClick={() => setIsWallBreakingMode((prev) => !prev)}
-                        className={`flex-1 max-w-[110px] py-2.5 rounded-xl font-black text-[10px] uppercase tracking-tight active:scale-95 transition-all border shadow-lg flex flex-col items-center justify-center gap-0.5 ${isWallBreakingMode ? "bg-red-600 text-white border-red-400" : "bg-slate-800 text-slate-300 border-white/10"}`}
+                        className={`flex-1 max-w-[110px] py-2.5 rounded-xl font-black text-[10px] uppercase tracking-tight active:scale-95 transition-all border shadow-lg flex flex-col items-center justify-center gap-0.5 ${isWallBreakingMode ? "bg-red-600 text-white border-red-400" : isActiveWallGoV2 ? "bg-amber-600/25 text-amber-300 border-amber-400/50" : "bg-slate-800 text-slate-300 border-white/10"}`}
                       >
                         <span>
-                          {isWallBreakingMode ? "Annulla" : "Wallbreaker"}
+                          {isWallBreakingMode
+                            ? language === "it"
+                              ? "Annulla"
+                              : "Cancel"
+                            : "Wallbreaker"}
                         </span>
                         {!isWallBreakingMode && (
                           <span className="text-[12px]">🔨</span>
@@ -12801,60 +13283,9 @@ useEffect(() => {
                         : t.passTurn}
                     </button>
                   ) : null}
-
-                  {isStrategyEnabled &&
-                    gameMode === "dominio" &&
-                    !mustUseWallbreaker && (
-                      <button
-                        disabled={isAdviceLoading || !isUserTurn}
-                        onClick={fetchAdvice}
-                        className={`flex-1 max-w-[110px] py-2.5 bg-blue-600/20 text-blue-400 border border-blue-500/30 rounded-xl font-black text-[10px] uppercase tracking-tight disabled:opacity-30 active:scale-95 transition-all shadow-lg flex flex-col items-center justify-center gap-0.5`}
-                      >
-                        <span>{isAdviceLoading ? "..." : t.strategy}</span>
-                        {!isAdviceLoading && (
-                          <span className="text-[10px]">🧠</span>
-                        )}
-                      </button>
-                    )}
                 </div>
               </div>
             </footer>
-          )}
-
-          {isStrategyOpen && (
-            <div
-              onPointerDown={onAdvicePointerDown}
-              onPointerMove={onAdvicePointerMove}
-              onPointerUp={onAdvicePointerUp}
-              style={{
-                transform: `translate(${advicePos.x}px, ${advicePos.y}px)`,
-              }}
-              className={`fixed bottom-32 left-4 right-4 z-[500] p-6 rounded-[2.5rem] bg-slate-900/80 border-2 border-white/20 shadow-2xl max-w-2xl mx-auto overflow-hidden backdrop-blur-xl transition-shadow ${isDraggingAdvice ? "shadow-blue-500/20 cursor-grabbing" : "cursor-grab"}`}
-            >
-              <div className="absolute top-2 left-1/2 -translate-x-1/2 w-12 h-1 bg-white/20 rounded-full" />
-              <div className="flex items-start gap-4 mt-2">
-                <div className="flex-1 pointer-events-none">
-                  <div className="flex items-center gap-2 mb-2">
-                    <div
-                      className={`w-2 h-2 rounded-full ${isAdviceLoading ? "bg-blue-400 animate-ping" : "bg-emerald-400"}`}
-                    />
-                    <span className="text-[10px] font-black uppercase text-white/60 tracking-widest">
-                      Tactical Engine
-                    </span>
-                  </div>
-                  <p className="text-base font-bold text-white italic leading-tight">
-                    "{adviceObj?.text || "Analisi in corso..."}"
-                  </p>
-                </div>
-                <button
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={closeAdvice}
-                  className="w-10 h-10 bg-white/10 rounded-full flex items-center justify-center font-black active:scale-90 transition-transform hover:bg-white/20"
-                >
-                  ✕
-                </button>
-              </div>
-            </div>
           )}
         </div>
       )}
@@ -13550,41 +13981,50 @@ useEffect(() => {
                           </div>
                         </div>
                       ) : gameMode === "dominio" ? (
-                        <div className="space-y-1.5">
-                          <label className="text-[9px] font-black text-slate-500 uppercase px-1 tracking-widest">
-                            {t.boardTheme}
-                          </label>
-                          <div className="relative">
-                            <select
-                              value={boardTheme}
-                              onChange={(e) => {
-                                const th = e.target.value as BoardTheme;
-                                setBoardTheme(th);
-                                localStorage.setItem("wallgo_theme", th);
-                              }}
-                              className="w-full bg-slate-800 p-3.5 rounded-xl font-bold appearance-none outline-none text-white border border-white/5 focus:border-blue-500 capitalize"
-                            >
-                              <option value="neon">{t.themeNeon}</option>
-                              <option value="islands">
-                                {t.themeIslands}
-                              </option>
-                              <option value="desert">{t.themeDesert}</option>
-                              <option value="hourglass">
-                                {(t as any).themeHourglass || "Hourglass"}
-                              </option>
-                              <option value="bridge">
-                                {(t as any).themeBridge || "Bridge"}
-                              </option>
-                              <option value="hammer">
-                                {(t as any).themeHammer || "Hammer"}
-                              </option>
-                              <option value="arena">
-                                {(t as any).themeArena || "Arena"}
-                              </option>
-                            </select>
-                            <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none opacity-40 text-xs">
-                              ▼
+                        <div className="space-y-3">
+                          <div className="space-y-1.5">
+                            <label className="text-[9px] font-black text-slate-500 uppercase px-1 tracking-widest">
+                              {t.boardTheme}
+                            </label>
+                            <div className="relative">
+                              <select
+                                value={boardTheme}
+                                onChange={(e) => {
+                                  const th = e.target.value as BoardTheme;
+                                  setBoardTheme(th);
+                                  localStorage.setItem("wallgo_theme", th);
+                                }}
+                                className="w-full bg-slate-800 p-3.5 rounded-xl font-bold appearance-none outline-none text-white border border-white/5 focus:border-blue-500 capitalize"
+                              >
+                                <option value="neon">{t.themeNeon}</option>
+                                <option value="islands">
+                                  {t.themeIslands}
+                                </option>
+                                <option value="desert">{t.themeDesert}</option>
+                                <option value="hourglass">
+                                  {(t as any).themeHourglass || "Hourglass"}
+                                </option>
+                                <option value="bridge">
+                                  {(t as any).themeBridge || "Bridge"}
+                                </option>
+                                <option value="hammer">
+                                  {(t as any).themeHammer || "Hammer"}
+                                </option>
+                                <option value="arena">
+                                  {(t as any).themeArena || "Arena"}
+                                </option>
+                              </select>
+                              <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none opacity-40 text-xs">
+                                ▼
+                              </div>
                             </div>
+                            {wallGoVersion === "v2" &&
+                              (boardTheme === "islands" ||
+                                boardTheme === "desert") && (
+                                <p className="text-[10px] font-semibold text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5 leading-snug">
+                                  {(t as any).wallGoV2HexNote}
+                                </p>
+                              )}
                           </div>
                         </div>
                       ) : gameMode === "quarto" || gameMode === "pylos" ? (
@@ -13645,25 +14085,6 @@ useEffect(() => {
 
                   {gameMode === "dominio" && (
                     <>
-                      <div className="space-y-1.5">
-                        <label className="text-[9px] font-black text-slate-500 uppercase px-1 tracking-widest">
-                          {t.strategyToggle}
-                        </label>
-                        <button
-                          onClick={() => {
-                            const v = !isStrategyEnabled;
-                            setIsStrategyEnabled(v);
-                            localStorage.setItem(
-                              "wallgo_strategy_enabled",
-                              v.toString(),
-                            );
-                          }}
-                          className={`w-full py-3.5 rounded-xl font-black text-xs border transition-all active:scale-95 ${isStrategyEnabled ? "bg-blue-600/20 border-blue-500 text-blue-400" : "bg-slate-800 border-white/5 text-slate-400"}`}
-                        >
-                          {isStrategyEnabled ? t.enabled : t.disabled}
-                        </button>
-                      </div>
-
                       <div className="space-y-1.5">
                         <label className="text-[9px] font-black text-slate-500 uppercase px-1 tracking-widest">
                           {(t as any).startingPlayerToggle}
@@ -14055,7 +14476,12 @@ useEffect(() => {
                               )[0]
                             : gameMode === "abalone"
                               ? ((t as any).abalone_objective || "").split(":")[0]
-                              : t.dominio_objective.split(":")[0]}
+                              : ((gameState.status === "playing" && gameState.gameMode === "dominio"
+                                  ? gameState.wallGoVersion
+                                  : wallGoVersion) === "v2"
+                                  ? ((t as any).dominio_v2_objective || t.dominio_objective)
+                                  : t.dominio_objective
+                                ).split(":")[0]}
                 </h3>
                 <p className="text-sm font-bold text-slate-300 leading-relaxed">
                   {gameMode === "hex"
@@ -14077,8 +14503,17 @@ useEffect(() => {
                               ? ((t as any).abalone_objective || "").split(
                                   ":",
                                 )[1] || (t as any).abalone_objective
-                              : t.dominio_objective.split(":")[1] ||
-                                t.dominio_objective}
+                              : (() => {
+                                  const obj =
+                                    (gameState.status === "playing" &&
+                                    gameState.gameMode === "dominio"
+                                      ? gameState.wallGoVersion
+                                      : wallGoVersion) === "v2"
+                                      ? (t as any).dominio_v2_objective ||
+                                        t.dominio_objective
+                                      : t.dominio_objective;
+                                  return obj.split(":")[1] || obj;
+                                })()}
                 </p>
               </div>
 
@@ -14239,13 +14674,24 @@ useEffect(() => {
                                 </div>
                               </div>
                             ))
-                          : [
-                              t.dominio_rules_1,
-                              t.dominio_rules_2,
-                              t.dominio_rules_3,
-                              t.dominio_rules_4,
-                              t.dominio_rules_5,
-                            ].map((rule, idx) => (
+                          : ((gameState.status === "playing" &&
+                              gameState.gameMode === "dominio"
+                                ? gameState.wallGoVersion
+                                : wallGoVersion) === "v2"
+                              ? [
+                                  (t as any).dominio_v2_rules_1,
+                                  (t as any).dominio_v2_rules_2,
+                                  (t as any).dominio_v2_rules_3,
+                                  (t as any).dominio_v2_rules_4,
+                                  (t as any).dominio_v2_rules_5,
+                                ]
+                              : [
+                                  t.dominio_rules_1,
+                                  t.dominio_rules_2,
+                                  t.dominio_rules_3,
+                                  t.dominio_rules_4,
+                                ]
+                            ).map((rule, idx) => (
                               <div key={idx} className="flex gap-4 items-start">
                                 <div className="w-8 h-8 rounded-full bg-blue-600/20 text-blue-400 flex items-center justify-center font-black text-sm shrink-0 border border-blue-500/30">
                                   {idx + 1}
