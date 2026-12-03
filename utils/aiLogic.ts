@@ -456,40 +456,63 @@ export const evaluateBoardState = (gameState: GameState, walls: Wall[], playerId
   }
 
   const isWallGoV2 = gameState.gameMode === 'dominio' && gameState.wallGoVersion === 'v2';
+  const isMaestro = difficulty === 'maestro';
+  const isEstrema = difficulty === 'estrema';
   const effectiveWalls = isWallGoV2
     ? autoSealLockedWallGoV2Regions(walls, gameState.players, theme).walls
     : walls;
   const territory = calculateTerritory(effectiveWalls, gameState.players, theme);
   
-  const SCORE_WEIGHT = difficulty === 'estrema' ? 300 : difficulty === 'difficile' ? 150 : 80;
-  const MOBILITY_WEIGHT = difficulty === 'estrema' ? 50 : difficulty === 'difficile' ? 25 : 10;
-  const OPPONENT_RESTRICTION_WEIGHT = difficulty === 'estrema' ? 100 : difficulty === 'difficile' ? 40 : 15;
-  const CENTER_WEIGHT = difficulty === 'estrema' ? 25 : difficulty === 'difficile' ? 12 : 5;
+  const SCORE_WEIGHT = isMaestro ? 375 : isEstrema ? 300 : difficulty === 'difficile' ? 150 : 80;
+  const MOBILITY_WEIGHT = isMaestro ? 62 : isEstrema ? 50 : difficulty === 'difficile' ? 25 : 10;
+  const OPPONENT_RESTRICTION_WEIGHT = isMaestro ? 125 : isEstrema ? 100 : difficulty === 'difficile' ? 40 : 15;
+  const CENTER_WEIGHT = isMaestro ? 30 : isEstrema ? 25 : difficulty === 'difficile' ? 12 : 5;
 
   let score = territory.scores[playerId] * SCORE_WEIGHT;
 
   if (isWallGoV2) {
       // Reward building a larger single contiguous enclosed room (Wall Go II tie-breaker)
-      score += (territory.maxRegionScores[playerId] || 0) * (difficulty === 'estrema' ? 40 : 20);
+      score += (territory.maxRegionScores[playerId] || 0) * (isMaestro ? 55 : isEstrema ? 40 : 20);
       opponents.forEach(opp => {
-          score -= (territory.maxRegionScores[opp.id] || 0) * (difficulty === 'estrema' ? 25 : 10);
+          score -= (territory.maxRegionScores[opp.id] || 0) * (isMaestro ? 35 : isEstrema ? 25 : 10);
       });
   }
   
-  if (difficulty === 'estrema' || difficulty === 'difficile') {
+  if (isMaestro || isEstrema || difficulty === 'difficile') {
+      const oppScoreMult = isMaestro ? 2.4 : isEstrema ? 2.0 : 1.2;
       opponents.forEach(opp => {
-          score -= territory.scores[opp.id] * SCORE_WEIGHT * (difficulty === 'estrema' ? 2.0 : 1.2);
+          score -= territory.scores[opp.id] * SCORE_WEIGHT * oppScoreMult;
       });
   }
   
   if (territory.enclosed[playerId]) {
-     // Adjust for map size variance (Standard 49, Ziggurat 49, but total potential differs in bounding box)
-     // Since valid cells is always approx 49, this ratio holds.
-     const areaRatio = territory.scores[playerId] / 49; 
-     if (areaRatio < 0.40) {
-        score -= 50000; 
-     } else if (areaRatio > 0.60) {
-        score += 15000;
+     if (isMaestro) {
+       const totalClaimed = Object.values(territory.scores).reduce((acc, v) => acc + v, 0);
+       const remainingUnclaimed = Math.max(0, 49 - totalClaimed);
+       const maxOppScore = opponents.reduce((m, opp) => Math.max(m, territory.scores[opp.id] || 0), 0);
+       const myScore = territory.scores[playerId] || 0;
+       const expectedShare = 49 / Math.max(2, gameState.players.length);
+
+       if (myScore > maxOppScore + remainingUnclaimed) {
+         // Mathematically guaranteed victory lock
+         score += 80000;
+       } else if (remainingUnclaimed === 0 && myScore > maxOppScore) {
+         score += 60000;
+       } else if (myScore < expectedShare * 0.85 || myScore < maxOppScore) {
+         // Penalize premature losing self-enclosure heavily
+         score -= 65000;
+       } else if (myScore > expectedShare * 1.15) {
+         score += 22000;
+       }
+     } else {
+       // Adjust for map size variance (Standard 49, Ziggurat 49, but total potential differs in bounding box)
+       // Since valid cells is always approx 49, this ratio holds.
+       const areaRatio = territory.scores[playerId] / 49; 
+       if (areaRatio < 0.40) {
+          score -= 50000; 
+       } else if (areaRatio > 0.60) {
+          score += 15000;
+       }
      }
   }
 
@@ -499,9 +522,10 @@ export const evaluateBoardState = (gameState: GameState, walls: Wall[], playerId
   let myControl = 0;
   let oppControl = 0;
   let mobility = 0;
+  let maestroTacticalBonus = 0;
 
   myPlayer.positions.forEach(pos => {
-      mobility += getReachableCells(
+      const reachable = getReachableCells(
         pos,
         walls,
         gameState.players,
@@ -510,8 +534,57 @@ export const evaluateBoardState = (gameState: GameState, walls: Wall[], playerId
         gameState.gameMode,
         undefined,
         isWallGoV2 ? { wallGoVersion: 'v2', pieceType: pos.pieceType } : undefined
-      ).length;
+      );
+      mobility += reachable.length;
+
+      if (isMaestro) {
+        const exits = getWallOptions(pos, walls, theme, gameState.players, gameState.gameMode).length;
+        // Avoid getting own unenclosed piece cornered with 0-1 exits
+        if (!territory.territoryMap[`${pos.r},${pos.c}`]) {
+          if (exits === 0) maestroTacticalBonus -= 650;
+          else if (exits === 1) maestroTacticalBonus -= 220;
+          else if (exits >= 3) maestroTacticalBonus += 75;
+        }
+        // Wall Go II asymmetric piece positioning synergy
+        if (isWallGoV2 && !territory.territoryMap[`${pos.r},${pos.c}`]) {
+          if (pos.pieceType === 'square' && reachable.length >= 4) {
+            maestroTacticalBonus += 95;
+          } else if (pos.pieceType === 'round' && reachable.length >= 5) {
+            maestroTacticalBonus += 85;
+          }
+        }
+      }
   });
+
+  if (isMaestro) {
+    // Evaluate choking / trapping enemy unenclosed pieces
+    opponents.forEach(opp => {
+      let oppMobility = 0;
+      opp.positions.forEach(oppPos => {
+        if (territory.territoryMap[`${oppPos.r},${oppPos.c}`]) return;
+        const oppReach = getReachableCells(
+          oppPos,
+          walls,
+          gameState.players,
+          2,
+          theme,
+          gameState.gameMode,
+          undefined,
+          isWallGoV2 ? { wallGoVersion: 'v2', pieceType: oppPos.pieceType } : undefined
+        ).length;
+        oppMobility += oppReach;
+        const oppExits = getWallOptions(oppPos, walls, theme, gameState.players, gameState.gameMode).length;
+        if (oppExits === 0) maestroTacticalBonus += 520;
+        else if (oppExits === 1) maestroTacticalBonus += 240;
+        if (oppReach <= 2) maestroTacticalBonus += 280;
+        else if (oppReach <= 4) maestroTacticalBonus += 110;
+      });
+      maestroTacticalBonus -= oppMobility * 32;
+    });
+  }
+
+  let myVoronoiCells = 0;
+  let oppVoronoiCells = 0;
 
   for (let r = 0; r < GRID_SIZE; r++) {
     for (let c = 0; c < GRID_SIZE; c++) {
@@ -528,15 +601,24 @@ export const evaluateBoardState = (gameState: GameState, walls: Wall[], playerId
         const centrality = 1 - (Math.abs(r - 3) + Math.abs(c - 3)) / 6;
         myControl += 2 + (centrality * CENTER_WEIGHT);
         myControl += (15 / (myMinDist + 1));
+        myVoronoiCells++;
       } else if (oppMinDist < myMinDist && oppMinDist !== Infinity) {
         oppControl += 2;
+        if (isMaestro) {
+          oppControl += (10 / (oppMinDist + 1));
+        }
+        oppVoronoiCells++;
       }
     }
   }
   
-  score += (myControl * 8);
+  score += (myControl * (isMaestro ? 10 : 8));
   score -= (oppControl * OPPONENT_RESTRICTION_WEIGHT);
   score += (mobility * MOBILITY_WEIGHT);
+  if (isMaestro) {
+    score += maestroTacticalBonus;
+    score += (myVoronoiCells - oppVoronoiCells) * 140;
+  }
 
   return score;
 };
@@ -1831,11 +1913,17 @@ export const getBestMoveForAI = (gameState: GameState, playerId: PlayerId): AIAc
           // Add strategic opening perturbation in the early turns so the AI explores varied strong lines
           const placedWallsCount = gameState.walls.length;
           const preSortJitter =
-            placedWallsCount <= 4
-              ? (Math.random() - 0.5) * 48
-              : placedWallsCount <= 8
-                ? (Math.random() - 0.5) * 26
-                : (Math.random() - 0.5) * 10;
+            gameState.difficulty === 'maestro'
+              ? placedWallsCount <= 2
+                ? (Math.random() - 0.5) * 10
+                : placedWallsCount <= 6
+                  ? (Math.random() - 0.5) * 4
+                  : 0
+              : placedWallsCount <= 4
+                ? (Math.random() - 0.5) * 48
+                : placedWallsCount <= 8
+                  ? (Math.random() - 0.5) * 26
+                  : (Math.random() - 0.5) * 10;
           const score = baseScore + preSortJitter;
           actions.push({ action: { pieceIdx, movePos, wallTarget }, score, tempWalls, simulatedPlayers });
         });
@@ -1897,26 +1985,58 @@ export const getBestMoveForAI = (gameState: GameState, playerId: PlayerId): AIAc
 
   const isNormale = gameState.difficulty === 'normale';
   const isEstrema = gameState.difficulty === 'estrema';
+  const isMaestro = gameState.difficulty === 'maestro';
+  const isDominio = !gameState.gameMode || gameState.gameMode === 'dominio';
   // Per Quoridor ('corsa'): "Medio" (difficile) usa i parametri dell'ex-Difficile (estrema), "Semplice" (normale) usa i parametri dell'ex-Medio (difficile)
   const isCorsaExEstrema = gameState.gameMode === 'corsa' && gameState.difficulty === 'difficile';
-  let TOP_N = isEstrema ? 18 : (gameState.boardTheme.startsWith('amazons') ? 4 : 12);
+  let TOP_N = isMaestro ? 26 : isEstrema ? 18 : (gameState.boardTheme.startsWith('amazons') ? 4 : 12);
   if (isNormale) TOP_N = 3; // Introduce minimal lookahead for Semplice
   if (gameState.gameMode === 'corsa') {
     TOP_N = isCorsaExEstrema ? 20 : 12;
   }
   
   const topActions = actions.slice(0, TOP_N);
+  const searchStartMs = Date.now();
+  const MAESTRO_TIME_BUDGET_MS = 280;
   
   let bestMinimaxScore = -Infinity;
   let bestAction: AIAction | null = null;
-  const evaluatedTopActions: { action: AIAction; minimaxScore: number }[] = [];
+  const evaluatedTopActions: {
+    action: AIAction;
+    minimaxScore: number;
+    worstOppWalls?: Wall[];
+    worstOppPlayers?: Player[];
+  }[] = [];
 
-  const nextPlayer = opponents[0]; // Assume 1v1 or prioritize first opponent
+  // On Maestro in 3-4 player games, prioritize the most dangerous active opponent (closest unenclosed threat / highest score)
+  let nextPlayer = opponents[0];
+  if (isMaestro && opponents.length > 1) {
+    let highestThreat = -Infinity;
+    for (const opp of opponents) {
+      const oppScore = territory.scores[opp.id] || 0;
+      const unenclosedCount = opp.positions.filter(p => !territory.territoryMap[`${p.r},${p.c}`]).length;
+      let minDistToMe = Infinity;
+      for (const myP of currentPlayer.positions) {
+        for (const opP of opp.positions) {
+          const d = Math.abs(myP.r - opP.r) + Math.abs(myP.c - opP.c);
+          if (d < minDistToMe) minDistToMe = d;
+        }
+      }
+      const threat = unenclosedCount * 20 + oppScore * 2 - minDistToMe * 3;
+      if (threat > highestThreat) {
+        highestThreat = threat;
+        nextPlayer = opp;
+      }
+    }
+  }
 
   for (const { action, score, tempWalls, simulatedPlayers } of topActions) {
     let minScoreForUs = Infinity;
+    let worstOppWalls: Wall[] | undefined = undefined;
+    let worstOppPlayers: Player[] | undefined = undefined;
     let corsaMinPawnOnlyScore = Infinity;
     let hasOpponentMoves = false;
+    let pruned = false;
     
     // Quick exit if AI is winning immediately
     if (score > 900000) {
@@ -1929,17 +2049,33 @@ export const getBestMoveForAI = (gameState: GameState, playerId: PlayerId): AIAc
     const oppAllEnclosed = oppPiecesStatus.every(isEnclosed => isEnclosed);
 
     let oppEvalsCount = 0;
-    let MAX_OPP_EVALS = isEstrema ? (theme.startsWith('amazons') ? 400 : 800) : (theme.startsWith('amazons') ? 80 : 300);
+    let MAX_OPP_EVALS = isMaestro
+      ? (theme.startsWith('amazons') ? 450 : 1050)
+      : isEstrema
+        ? (theme.startsWith('amazons') ? 400 : 800)
+        : (theme.startsWith('amazons') ? 80 : 300);
     if (isNormale) MAX_OPP_EVALS = theme.startsWith('amazons') ? 10 : 30; // Very fast evaluation for Semplice
     if (gameState.gameMode === 'corsa') {
       MAX_OPP_EVALS = isCorsaExEstrema ? 800 : 300;
     }
 
-    // To prevent freezing, we shuffle pieces and moves and break early once MAX_OPP_EVALS is reached
-    const pieceIndices = nextPlayer.positions.map((_, i) => i).sort(() => Math.random() - 0.5);
+    // For Maestro, order opponent pieces closest to our pieces first so alpha-beta cutoffs trigger rapidly
+    const mySimPlayer = simulatedPlayers.find(p => p.id === playerId)!;
+    const pieceIndices = nextPlayer.positions.map((_, i) => i);
+    if (isMaestro && isDominio) {
+      pieceIndices.sort((aIdx, bIdx) => {
+        const pA = nextPlayer.positions[aIdx];
+        const pB = nextPlayer.positions[bIdx];
+        const distA = Math.min(...mySimPlayer.positions.map(mp => Math.abs(mp.r - pA.r) + Math.abs(mp.c - pA.c)));
+        const distB = Math.min(...mySimPlayer.positions.map(mp => Math.abs(mp.r - pB.r) + Math.abs(mp.c - pB.c)));
+        return distA - distB;
+      });
+    } else {
+      pieceIndices.sort(() => Math.random() - 0.5);
+    }
 
     for (const oppPieceIdx of pieceIndices) {
-      if (oppEvalsCount >= MAX_OPP_EVALS) break;
+      if (oppEvalsCount >= MAX_OPP_EVALS || pruned) break;
       const oppStartPos = nextPlayer.positions[oppPieceIdx];
       if (oppHasAnyFreePiece && oppPiecesStatus[oppPieceIdx] && !oppAllEnclosed) continue;
 
@@ -1955,11 +2091,19 @@ export const getBestMoveForAI = (gameState: GameState, playerId: PlayerId): AIAc
       );
       if (!theme.startsWith('amazons') && gameState.gameMode !== 'corsa' && !isWallGoV2 && !oppMoves.some(m => m.r === oppStartPos.r && m.c === oppStartPos.c)) oppMoves.push(oppStartPos);
 
-      // Sort opponent moves to try to find good ones early, or just shuffle
-      oppMoves = oppMoves.sort(() => Math.random() - 0.5);
+      // For Maestro, order opponent moves toward our nearest piece / board center for tighter alpha-beta pruning
+      if (isMaestro && isDominio) {
+        oppMoves.sort((aPos, bPos) => {
+          const distA = Math.min(...mySimPlayer.positions.map(mp => Math.abs(mp.r - aPos.r) + Math.abs(mp.c - aPos.c)));
+          const distB = Math.min(...mySimPlayer.positions.map(mp => Math.abs(mp.r - bPos.r) + Math.abs(mp.c - bPos.c)));
+          return distA - distB;
+        });
+      } else {
+        oppMoves = oppMoves.sort(() => Math.random() - 0.5);
+      }
 
       for (const oppMovePos of oppMoves) {
-        if (oppEvalsCount >= MAX_OPP_EVALS) break;
+        if (oppEvalsCount >= MAX_OPP_EVALS || pruned) break;
         const oppSimulatedPlayers = simulatedPlayers.map(p => {
             if (p.id === nextPlayer.id) {
                 const newPos = [...p.positions];
@@ -2021,13 +2165,21 @@ export const getBestMoveForAI = (gameState: GameState, playerId: PlayerId): AIAc
                 hasOpponentMoves = true;
                 const oppSimulatedGameState = { ...gameState, players: oppSimulatedPlayers };
                 const scoreAfterOpponent = evaluateBoardState(oppSimulatedGameState, tempWalls, playerId, opponents, gameState.difficulty);
-                if (scoreAfterOpponent < minScoreForUs) minScoreForUs = scoreAfterOpponent;
+                if (scoreAfterOpponent < minScoreForUs) {
+                  minScoreForUs = scoreAfterOpponent;
+                  worstOppWalls = tempWalls;
+                  worstOppPlayers = oppSimulatedPlayers;
+                }
                 oppEvalsCount++;
+                if (isMaestro && isDominio && minScoreForUs <= bestMinimaxScore - 120) {
+                  pruned = true;
+                  break;
+                }
                 continue;
             }
 
             if (oppWallOptions.length > 5) {
-                 oppWallOptions = oppWallOptions.sort(() => Math.random() - 0.5).slice(0, isEstrema ? 20 : 8);
+                 oppWallOptions = oppWallOptions.sort(() => Math.random() - 0.5).slice(0, (isMaestro || isEstrema) ? 20 : 8);
             }
 
             for (const oppWallTarget of oppWallOptions) {
@@ -2043,9 +2195,43 @@ export const getBestMoveForAI = (gameState: GameState, playerId: PlayerId): AIAc
 
               const oppSimulatedGameState = { ...gameState, players: oppSimulatedPlayers };
               const scoreAfterOpponent = evaluateBoardState(oppSimulatedGameState, oppTempWalls, playerId, opponents, gameState.difficulty);
-              if (scoreAfterOpponent < minScoreForUs) minScoreForUs = scoreAfterOpponent;
+              if (scoreAfterOpponent < minScoreForUs) {
+                minScoreForUs = scoreAfterOpponent;
+                worstOppWalls = oppTempWalls;
+                worstOppPlayers = oppSimulatedPlayers;
+              }
               oppEvalsCount++;
+              // Alpha-beta cutoff on Maestro (keep a small margin so top-6 3-ply candidates aren't over-pruned)
+              if (isMaestro && isDominio && evaluatedTopActions.length >= 6 && minScoreForUs <= bestMinimaxScore - 180) {
+                pruned = true;
+                break;
+              }
             }
+        }
+      }
+
+      // Maestro Wall Go II: also check opponent's Wallbreaker counter-threat if they still hold their hammer
+      if (isMaestro && isWallGoV2 && nextPlayer.hasWallbreaker && !pruned && oppEvalsCount < MAX_OPP_EVALS) {
+        const oppBreakMoves = getWallGoV2BreakableMoves(oppStartPos, tempWalls, simulatedPlayers, theme, oppStartPos.pieceType).slice(0, 6);
+        for (const bm of oppBreakMoves) {
+          if (oppEvalsCount >= MAX_OPP_EVALS || pruned) break;
+          const wallsAfterOppBreak = removeWall(tempWalls, bm.wallToBreak.r1, bm.wallToBreak.c1, bm.wallToBreak.r2, bm.wallToBreak.c2);
+          const oppBreakPlayers = simulatedPlayers.map(p => {
+            if (p.id === nextPlayer.id) {
+              const newPos = [...p.positions];
+              newPos[oppPieceIdx] = { r: bm.r, c: bm.c, id: oppStartPos.id, pieceType: oppStartPos.pieceType };
+              return { ...p, positions: newPos, hasWallbreaker: false };
+            }
+            return p;
+          });
+          const scoreAfterOppBreak = evaluateBoardState({ ...gameState, players: oppBreakPlayers }, wallsAfterOppBreak, playerId, opponents, gameState.difficulty) + 350;
+          hasOpponentMoves = true;
+          if (scoreAfterOppBreak < minScoreForUs) {
+            minScoreForUs = scoreAfterOppBreak;
+            worstOppWalls = wallsAfterOppBreak;
+            worstOppPlayers = oppBreakPlayers;
+          }
+          oppEvalsCount++;
         }
       }
     }
@@ -2056,12 +2242,91 @@ export const getBestMoveForAI = (gameState: GameState, playerId: PlayerId): AIAc
       minScoreForUs = 0.75 * corsaMinPawnOnlyScore + 0.25 * minScoreForUs;
     }
 
-    evaluatedTopActions.push({ action, minimaxScore: minScoreForUs });
+    evaluatedTopActions.push({ action, minimaxScore: minScoreForUs, worstOppWalls, worstOppPlayers });
 
     if (minScoreForUs > bestMinimaxScore) {
       bestMinimaxScore = minScoreForUs;
       bestAction = action;
     }
+
+    // Safety time cap on Maestro so mobile browsers never stutter
+    if (isMaestro && isDominio && evaluatedTopActions.length >= 10 && (Date.now() - searchStartMs) > MAESTRO_TIME_BUDGET_MS) {
+      break;
+    }
+  }
+
+  // Selective 3-Ply Tactical Counter-Reply Extension for Maestro in Wall Go
+  if (isMaestro && isDominio && evaluatedTopActions.length > 1 && bestMinimaxScore < 500000) {
+    evaluatedTopActions.sort((a, b) => b.minimaxScore - a.minimaxScore);
+    const ply3Candidates = evaluatedTopActions.slice(0, 6);
+    const ply3Deadline = searchStartMs + MAESTRO_TIME_BUDGET_MS + 140;
+
+    for (const cand of ply3Candidates) {
+      if (Date.now() > ply3Deadline) break;
+      if (!cand.worstOppWalls || !cand.worstOppPlayers) continue;
+
+      const replyWalls = cand.worstOppWalls;
+      const replyPlayers = cand.worstOppPlayers;
+      const myReplyPlayer = replyPlayers.find(p => p.id === playerId);
+      if (!myReplyPlayer) continue;
+
+      const replyTerritory = calculateTerritory(replyWalls, replyPlayers, theme);
+      const myReplyStatus = myReplyPlayer.positions.map(pos => replyTerritory.territoryMap[`${pos.r},${pos.c}`] === playerId);
+      const myReplyHasFree = myReplyStatus.some(e => !e);
+      const myReplyAllEnclosed = myReplyStatus.every(e => e);
+
+      let bestCounterScore = -Infinity;
+      let counterEvals = 0;
+      const MAX_COUNTER_EVALS = 90;
+
+      for (let pIdx = 0; pIdx < myReplyPlayer.positions.length && counterEvals < MAX_COUNTER_EVALS; pIdx++) {
+        if (myReplyHasFree && myReplyStatus[pIdx] && !myReplyAllEnclosed) continue;
+        const pStart = myReplyPlayer.positions[pIdx];
+        const counterMoves = getReachableCells(
+          pStart,
+          replyWalls,
+          replyPlayers,
+          2,
+          theme,
+          gameState.gameMode,
+          undefined,
+          isWallGoV2 ? { wallGoVersion: 'v2', pieceType: pStart.pieceType } : undefined
+        );
+        if (!isWallGoV2 && !counterMoves.some(m => m.r === pStart.r && m.c === pStart.c)) counterMoves.push(pStart);
+
+        for (const cm of counterMoves) {
+          if (counterEvals >= MAX_COUNTER_EVALS) break;
+          const nextSimPlayers = replyPlayers.map(p => {
+            if (p.id === playerId) {
+              const np = [...p.positions];
+              np[pIdx] = { ...cm, id: pStart.id, pieceType: pStart.pieceType };
+              return { ...p, positions: np };
+            }
+            return p;
+          });
+          const wOpts = getWallOptions(cm, replyWalls, theme, nextSimPlayers, gameState.gameMode);
+          const targets = wOpts.length > 0 ? wOpts : [null];
+          for (const wt of targets) {
+            if (counterEvals >= MAX_COUNTER_EVALS) break;
+            const nextWalls = wt
+              ? [...replyWalls, { id: serializeWall(cm.r, cm.c, wt.r, wt.c), ownerId: playerId }]
+              : replyWalls;
+            const cScore = evaluateBoardState({ ...gameState, players: nextSimPlayers }, nextWalls, playerId, opponents, gameState.difficulty);
+            if (cScore > bestCounterScore) bestCounterScore = cScore;
+            counterEvals++;
+          }
+        }
+      }
+
+      if (bestCounterScore > -Infinity) {
+        // Blend 2-ply defensive soundness (65%) with 3-ply tactical follow-up potential (35%)
+        cand.minimaxScore = cand.minimaxScore * 0.65 + bestCounterScore * 0.35;
+      }
+    }
+
+    evaluatedTopActions.sort((a, b) => b.minimaxScore - a.minimaxScore);
+    bestMinimaxScore = evaluatedTopActions[0].minimaxScore;
+    bestAction = evaluatedTopActions[0].action;
   }
 
   if (evaluatedTopActions.length > 1 && bestMinimaxScore < 500000) {
@@ -2069,13 +2334,15 @@ export const getBestMoveForAI = (gameState: GameState, playerId: PlayerId): AIAc
     const topScore = evaluatedTopActions[0].minimaxScore;
     const placedWallsCount = gameState.walls.length;
     const margin =
-      gameState.gameMode === 'corsa'
-        ? (placedWallsCount <= 6 ? 40 : 8)
-        : placedWallsCount <= 4
-          ? 70
-          : placedWallsCount <= 8
-            ? 38
-            : 14;
+      isMaestro && isDominio
+        ? (placedWallsCount <= 2 ? 18 : placedWallsCount <= 6 ? 6 : 0)
+        : gameState.gameMode === 'corsa'
+          ? (placedWallsCount <= 6 ? 40 : 8)
+          : placedWallsCount <= 4
+            ? 70
+            : placedWallsCount <= 8
+              ? 38
+              : 14;
     const validCandidates = evaluatedTopActions.filter(
       item => topScore - item.minimaxScore <= margin && item.minimaxScore > -40000
     );
@@ -2783,6 +3050,38 @@ export const getBestSetupForAI = (gameState: GameState): Point => {
                 if (minOppDist >= 2 && minOppDist <= 5) score += 35;
                 if (minOwnDist < 3) score -= 60;
                 score += Math.random() * 25;
+            } else if (difficulty === 'maestro') {
+                // Maestro: precision inner-ring dominance, quadrant spread, and tight tactical pressure
+                const isEdge = r === 0 || c === 0 || r === 6 || c === 6;
+                const idealCenterDelta = Math.abs(distToCenter - 1.5);
+                score -= idealCenterDelta * 14;
+                if (isEdge) score -= 95;
+
+                if (minOppDist < 2) score -= 260;
+                else if (minOppDist === 2 || minOppDist === 3) score += 85;
+                else if (minOppDist === 4) score += 45;
+
+                if (minOwnDist < 2) score -= 280;
+                else if (minOwnDist === 2) score -= 110;
+                else if (minOwnDist >= 3 && minOwnDist <= 5) score += 80;
+                else if (minOwnDist > 5) score += 35;
+
+                // Reward covering distinct quadrants from own pieces for wider territorial control
+                if (currentPlayer.positions.length > 0) {
+                    const prev = currentPlayer.positions[0];
+                    const diffRowSide = (prev.r < centerR) !== (r < centerR);
+                    const diffColSide = (prev.c < centerC) !== (c < centerC);
+                    if (diffRowSide && diffColSide) score += 55;
+                    else if (diffRowSide || diffColSide) score += 25;
+                }
+
+                let validNeighbors = 0;
+                const neighbors = getNeighbors(r, c, theme);
+                for (const [nr, nc] of neighbors) {
+                    if (isValidCell(nr, nc, theme)) validNeighbors++;
+                }
+                score += validNeighbors * 18;
+                score += Math.random() * 6;
             } else {
                 // 'estrema' (Difficile): central plateau (distToCenter <= 2) + good tactical spacing + stochastic variety
                 const effectiveCenterDist = Math.max(0, distToCenter - 2);
@@ -2812,7 +3111,8 @@ export const getBestSetupForAI = (gameState: GameState): Point => {
     if (setupCandidates.length === 0) return { r: 0, c: 0 };
     setupCandidates.sort((a, b) => b.score - a.score);
     const topSetupScore = setupCandidates[0].score;
-    const topPool = setupCandidates.filter(c => topSetupScore - c.score <= 20);
+    const poolSpread = difficulty === 'maestro' ? 5 : 20;
+    const topPool = setupCandidates.filter(c => topSetupScore - c.score <= poolSpread);
     const chosenSetup = topPool[Math.floor(Math.random() * topPool.length)];
     return chosenSetup ? chosenSetup.pos : setupCandidates[0].pos;
 };

@@ -89,7 +89,7 @@ import { SplashScreen } from "./components/SplashScreen";
 import { LeaderboardModal } from "./components/LeaderboardModal";
 import { AdminStatsModal } from "./components/AdminStatsModal";
 import { Logger } from "./utils/logger";
-import { saveStorageItem, saveStorageItemsBatch, loadStorageItem, loadStorageItemsBatch, removeStorageItem, mergePlayerStats, getUserStatsKey } from "./utils/storage";
+import { saveStorageItem, saveStorageItemsBatch, loadStorageItem, loadStorageItemsBatch, removeStorageItem, mergePlayerStats, getUserStatsKey, sanitizeChainTriangleScore, countChainTriangleGamesFromRecord } from "./utils/storage";
 import { DailyMissionsState, generateDailyMissions, getTodayDateString } from "./utils/dailyMissions";
 import { DailyMissionsModal } from "./components/DailyMissionsModal";
 import { DesktopTriviaPanel } from "./components/DesktopTriviaPanel";
@@ -117,6 +117,7 @@ import {
   arrayUnion,
   deleteDoc,
   updateDoc,
+  deleteField,
   onSnapshot,
 } from "firebase/firestore";
 
@@ -192,13 +193,48 @@ const DEFAULT_STATS: PlayerStats = {
   totalPylosScore: 0,
 };
 
+const DEPRECATED_HARD_BADGE_ID = "maestro";
+const DEPRECATED_HARD_BADGE_POINTS = 30;
+
+const hasDeprecatedHardMaestroBadge = (badges: any): boolean => {
+  if (!badges) return false;
+  if (Array.isArray(badges)) {
+    return badges.some((b: any) => (typeof b === "string" ? b : b?.id) === DEPRECATED_HARD_BADGE_ID);
+  }
+  if (typeof badges === "object") {
+    return DEPRECATED_HARD_BADGE_ID in badges;
+  }
+  return false;
+};
+
+const buildCleanBadgesMapWithoutDeprecated = (badges: any, fallbackNow: string): Record<string, any> => {
+  const cleaned: Record<string, any> = {};
+  if (!badges) return cleaned;
+  if (Array.isArray(badges)) {
+    badges.forEach((b: any) => {
+      const id = typeof b === "string" ? b : b?.id;
+      if (!id || id === DEPRECATED_HARD_BADGE_ID) return;
+      cleaned[id] = typeof b === "object" && b !== null
+        ? { date: b.date || fallbackNow, difficulty: b.difficulty || "normale" }
+        : { date: fallbackNow, difficulty: "normale" };
+    });
+  } else if (typeof badges === "object") {
+    Object.entries(badges).forEach(([id, val]: [string, any]) => {
+      if (!id || id === DEPRECATED_HARD_BADGE_ID) return;
+      cleaned[id] = val;
+    });
+  }
+  return cleaned;
+};
+
 const BADGE_POINTS: Record<string, number> = {
   cervellone: 5,
   dominatore: 10,
   abalone_hard: 20,
   hex_hard: 20,
   orbito_hard: 20,
-  maestro: 30,
+  wallgo_v1_master: 20,
+  wallgo_v2_master: 20,
   fuga_hard: 20,
   amazons_hard: 20,
   chain_triangle_medium: 10,
@@ -333,6 +369,10 @@ const App: React.FC = () => {
   });
   const [pylosBoardStyle, setPylosBoardStyle] = useState<"neon" | "classic">(() => {
     return (localStorage.getItem("wallgo_pylos_board_style") as "neon" | "classic") || "classic";
+  });
+  const [pylosViewMode, setPylosViewMode] = useState<"3d" | "2d">(() => {
+    const saved = localStorage.getItem("wallgo_pylos_view_mode");
+    return saved === "3d" ? "3d" : "2d";
   });
   const [isRandomAbaloneTheme, setIsRandomAbaloneTheme] = useState<boolean>(
     () => {
@@ -901,10 +941,13 @@ useEffect(() => {
       
       const info = { osVersion: "unknown", model: navigator.userAgent, platform: "web" };
 
-      const badgesUpdate: Record<string, any> = {};
+      const badgesUpdate: Record<string, any> = {
+        [DEPRECATED_HARD_BADGE_ID]: deleteField(),
+      };
       if (targetStats.badges && Array.isArray(targetStats.badges)) {
         targetStats.badges.forEach((b: any) => {
           const id = typeof b === "string" ? b : b.id;
+          if (!id || id === DEPRECATED_HARD_BADGE_ID) return;
           badgesUpdate[id] = {
             unlockedAt: typeof b === "object" && (b.unlockedAt || b.date) ? (b.unlockedAt || b.date) : now,
             difficulty: typeof b === "object" && b.difficulty ? b.difficulty : "normale",
@@ -913,6 +956,11 @@ useEffect(() => {
       }
 
       const sanitizedWallGoScore = sanitizeZioSebWallGoScore(targetUserName, targetStats.totalScore);
+      const sanitizedChainTriangleScore = sanitizeChainTriangleScore(
+        targetStats.totalChainTriangleScore,
+        countChainTriangleGamesFromRecord(targetStats),
+        targetStats
+      );
 
       await setDoc(deviceRef, {
         userName: targetUserName,
@@ -930,7 +978,8 @@ useEffect(() => {
         totalDomineeringScore: targetStats.totalDomineeringScore || 0,
         totalAbaloneScore: targetStats.totalAbaloneScore || 0,
         totalHexScore: targetStats.totalHexScore || 0,
-        totalChainTriangleScore: targetStats.totalChainTriangleScore || 0,
+        totalChainTriangleScore: sanitizedChainTriangleScore,
+        chainTriangle50Cleaned: true,
         totalPenteScore: targetStats.totalPenteScore || 0,
         totalShobuScore: targetStats.totalShobuScore || 0,
         totalYinshScore: targetStats.totalYinshScore || 0,
@@ -1009,7 +1058,7 @@ useEffect(() => {
         (targetStats.totalDomineeringScore || 0) +
         (targetStats.totalAbaloneScore || 0) +
         (targetStats.totalHexScore || 0) +
-        (targetStats.totalChainTriangleScore || 0) +
+        sanitizedChainTriangleScore +
         (targetStats.totalPenteScore || 0) +
         (targetStats.totalShobuScore || 0) +
         (targetStats.totalYinshScore || 0) +
@@ -1029,7 +1078,7 @@ useEffect(() => {
         totalDomineeringScore: targetStats.totalDomineeringScore || 0,
         totalAbaloneScore: targetStats.totalAbaloneScore || 0,
         totalHexScore: targetStats.totalHexScore || 0,
-        totalChainTriangleScore: targetStats.totalChainTriangleScore || 0,
+        totalChainTriangleScore: sanitizedChainTriangleScore,
         totalPenteScore: targetStats.totalPenteScore || 0,
         totalShobuScore: targetStats.totalShobuScore || 0,
         totalYinshScore: targetStats.totalYinshScore || 0,
@@ -1150,7 +1199,12 @@ useEffect(() => {
                   totalDomineeringScore: data.totalDomineeringScore || 0,
                   totalAbaloneScore: data.totalAbaloneScore || 0,
                   totalHexScore: data.totalHexScore || 0,
-                  totalChainTriangleScore: data.totalChainTriangleScore || 0,
+                  totalChainTriangleScore: sanitizeChainTriangleScore(
+                    data.totalChainTriangleScore,
+                    countChainTriangleGamesFromRecord(data),
+                    data
+                  ),
+                  chainTriangleStats: data.chainTriangleStats,
                   totalPenteScore: data.totalPenteScore || 0,
                   totalShobuScore: data.totalShobuScore || 0,
                   totalYinshScore: data.totalYinshScore || 0,
@@ -1840,10 +1894,14 @@ useEffect(() => {
       setPlayerCount(2);
     }
 
-    const modeDifficulty =
+    const rawModeDifficulty =
       (localStorage.getItem(`wallGoDifficulty_${mode}`) as Difficulty) ||
       (localStorage.getItem("wallGoDifficulty") as Difficulty) ||
       "normale";
+    const modeDifficulty: Difficulty =
+      rawModeDifficulty === "maestro" && mode !== "baduk" && mode !== "dominio"
+        ? "estrema"
+        : rawModeDifficulty;
     setDifficulty(modeDifficulty);
     localStorage.setItem("wallgo_gamemode", mode);
   };
@@ -1986,29 +2044,37 @@ useEffect(() => {
 
   const handleDifficultyClick = (d: Difficulty) => {
     setDifficulty(d);
-    localStorage.setItem(`wallGoDifficulty_${gameState.gameMode}`, d);
+    const activeMode = gameMode || gameState.gameMode || "dominio";
+    localStorage.setItem(`wallGoDifficulty_${activeMode}`, d);
 
     let msg = "";
     if (d === "normale") {
       msg =
         language === "it"
-          ? "Normale: L'IA sta ancora imparando a camminare. Puoi farcela."
-          : "Normal: The AI is still learning to walk. You can do this.";
+          ? "Semplice: L'IA sta ancora imparando a camminare. Puoi farcela."
+          : "Easy: The AI is still learning to walk. You can do this.";
     } else if (d === "difficile") {
       msg =
         language === "it"
-          ? "Difficile: L'IA ha bevuto 3 caffè. Preparati a sudare."
-          : "Hard: The AI drank 3 coffees. Prepare to sweat.";
+          ? "Medio: L'IA ha bevuto 3 caffè. Preparati a sudare."
+          : "Medium: The AI drank 3 coffees. Prepare to sweat.";
     } else if (d === "estrema") {
       msg =
         language === "it"
-          ? "Estrema: L'IA vede il codice di Matrix. Buona fortuna, ne avrai bisogno."
-          : "Extreme: The AI sees the Matrix code. Good luck, you'll need it.";
+          ? "Difficile: L'IA vede il codice di Matrix. Buona fortuna, ne avrai bisogno."
+          : "Hard: The AI sees the Matrix code. Good luck, you'll need it.";
     } else if (d === "maestro") {
-      msg =
-        language === "it"
-          ? "Maestro: L'IA pondera a lungo ogni mossa come un antico Maestro di Go. Sperimentale e Lento."
-          : "Master: The AI ponders every move like an ancient Go Master. Experimental and Slow.";
+      if (activeMode === "dominio") {
+        msg =
+          language === "it"
+            ? "Maestro: L'IA legge 3 mosse avanti con tattica da gran maestro (+25% più forte di Difficile)."
+            : "Master: The AI calculates 3 plies deep with grandmaster tactics (+25% stronger than Hard).";
+      } else {
+        msg =
+          language === "it"
+            ? "Maestro: L'IA pondera a lungo ogni mossa come un antico Maestro di Go. Sperimentale e Lento."
+            : "Master: The AI ponders every move like an ancient Go Master. Experimental and Slow.";
+      }
     }
 
     setDifficultyToast(msg);
@@ -2365,12 +2431,15 @@ useEffect(() => {
             localStorage.setItem("wallgo_mimmo539_fix_v1", "true");
           }
 
-          // Custom bug fix for the user's 50 points error
-          if (localStorage.getItem("wallgo_chainTriangle_bugfix_50") !== "true") {
-            localStorage.setItem("wallgo_chainTriangle_bugfix_50", "true");
+          // Cleanup erroneous +50 Chain Triangle score granted by a legacy bugfix
+          const localCtGames = countChainTriangleGamesFromRecord(parsedStats);
+          const cleanedLocalCt = sanitizeChainTriangleScore(parsedStats.totalChainTriangleScore, localCtGames, parsedStats);
+          if (cleanedLocalCt !== (parsedStats.totalChainTriangleScore || 0)) {
+            parsedStats.totalChainTriangleScore = cleanedLocalCt;
+            statsChanged = true;
           }
-          if (localStorage.getItem("wallgo_chainTriangle_refund_50") !== "true") {
-            localStorage.setItem("wallgo_chainTriangle_refund_50", "true");
+          if (localStorage.getItem("wallgo_chainTriangle_50_cleanup_v1") !== "true") {
+            localStorage.setItem("wallgo_chainTriangle_50_cleanup_v1", "true");
           }
           if (localStorage.getItem("wallgo_manual_recalc_points") !== "true") {
             localStorage.setItem("wallgo_manual_recalc_points", "true");
@@ -2585,6 +2654,13 @@ useEffect(() => {
                 parsedStats.totalScore = (parsedStats.totalScore || 0) - pts;
                 return false;
               }
+              if (id === DEPRECATED_HARD_BADGE_ID) {
+                parsedStats.totalScore = Math.max(
+                  0,
+                  Number(((parsedStats.totalScore || 0) - DEPRECATED_HARD_BADGE_POINTS).toFixed(6)),
+                );
+                return false;
+              }
               if ((id === "ponte" || id === "martello") && !b.difficulty) {
                 return false;
               }
@@ -2776,6 +2852,7 @@ useEffect(() => {
                 let maxAbaloneScore = 0;
                 let maxHexScore = 0;
                 let maxChainTriangleScore = 0;
+                let maxChainTriangleGames = 0;
                 let maxOrbitoScore = 0;
                 let maxPenteScore = 0;
                 let maxShobuScore = 0;
@@ -2792,19 +2869,59 @@ useEffect(() => {
                   const currentLoc = savedLocation || "";
                   if (loc && currentLoc && loc !== currentLoc) return;
 
+                  const hadDeprecatedHardBadge = hasDeprecatedHardMaestroBadge(data.badges);
+                  const nowIso = new Date().toISOString();
+
                   if (typeof data.totalScore === "number") {
-                    const cleanDocScore = sanitizeZioSebWallGoScore(savedName, data.totalScore);
-                    if (cleanDocScore !== data.totalScore) {
-                      updateDoc(doc(db, "devices", d.id), { totalScore: cleanDocScore }).catch(() => {});
+                    let cleanDocScore = sanitizeZioSebWallGoScore(savedName, data.totalScore);
+                    if (hadDeprecatedHardBadge) {
+                      cleanDocScore = Math.max(
+                        0,
+                        Number((cleanDocScore - DEPRECATED_HARD_BADGE_POINTS).toFixed(6)),
+                      );
+                    }
+                    if (cleanDocScore !== data.totalScore || hadDeprecatedHardBadge) {
+                      const docPatch: any = { totalScore: cleanDocScore };
+                      if (hadDeprecatedHardBadge) {
+                        docPatch.badges = buildCleanBadgesMapWithoutDeprecated(data.badges, nowIso);
+                        docPatch.osVersion = typeof data.osVersion === "string" ? data.osVersion : "unknown";
+                        docPatch.model = typeof data.model === "string" ? data.model : "unknown";
+                        docPatch.platform = typeof data.platform === "string" ? data.platform : "web";
+                        docPatch.lastActive = typeof data.lastActive === "string" && /^\d{4}-\d{2}-\d{2}T/.test(data.lastActive) ? data.lastActive : nowIso;
+                      }
+                      updateDoc(doc(db, "devices", d.id), docPatch).catch(() => {});
                     }
                     maxScore = Math.max(maxScore, cleanDocScore);
+                  } else if (hadDeprecatedHardBadge) {
+                    updateDoc(doc(db, "devices", d.id), {
+                      badges: buildCleanBadgesMapWithoutDeprecated(data.badges, nowIso),
+                      osVersion: typeof data.osVersion === "string" ? data.osVersion : "unknown",
+                      model: typeof data.model === "string" ? data.model : "unknown",
+                      platform: typeof data.platform === "string" ? data.platform : "web",
+                      lastActive: typeof data.lastActive === "string" && /^\d{4}-\d{2}-\d{2}T/.test(data.lastActive) ? data.lastActive : nowIso,
+                    }).catch(() => {});
                   }
                   if (typeof data.totalFugaScore === "number") maxFugaScore = Math.max(maxFugaScore, data.totalFugaScore);
                   if (typeof data.totalAmazonsScore === "number") maxAmazonsScore = Math.max(maxAmazonsScore, data.totalAmazonsScore);
                   if (typeof data.totalDomineeringScore === "number") maxDomineeringScore = Math.max(maxDomineeringScore, data.totalDomineeringScore);
                   if (typeof data.totalAbaloneScore === "number") maxAbaloneScore = Math.max(maxAbaloneScore, data.totalAbaloneScore);
                   if (typeof data.totalHexScore === "number") maxHexScore = Math.max(maxHexScore, data.totalHexScore);
-                  if (typeof data.totalChainTriangleScore === "number") maxChainTriangleScore = Math.max(maxChainTriangleScore, data.totalChainTriangleScore);
+                  const devCtGames = countChainTriangleGamesFromRecord(data);
+                  maxChainTriangleGames = Math.max(maxChainTriangleGames, devCtGames);
+                  if (typeof data.totalChainTriangleScore === "number") {
+                    const cleanDocCtScore = sanitizeChainTriangleScore(data.totalChainTriangleScore, devCtGames, data);
+                    if (cleanDocCtScore !== data.totalChainTriangleScore) {
+                      updateDoc(doc(db, "devices", d.id), {
+                        totalChainTriangleScore: cleanDocCtScore,
+                        chainTriangle50Cleaned: true,
+                        osVersion: typeof data.osVersion === "string" ? data.osVersion : "unknown",
+                        model: typeof data.model === "string" ? data.model : "unknown",
+                        platform: typeof data.platform === "string" ? data.platform : "web",
+                        lastActive: typeof data.lastActive === "string" && /^\d{4}-\d{2}-\d{2}T/.test(data.lastActive) ? data.lastActive : nowIso,
+                      }).catch(() => {});
+                    }
+                    maxChainTriangleScore = Math.max(maxChainTriangleScore, cleanDocCtScore);
+                  }
                   if (typeof data.totalOrbitoScore === "number") maxOrbitoScore = Math.max(maxOrbitoScore, data.totalOrbitoScore);
                   if (typeof data.totalPenteScore === "number") maxPenteScore = Math.max(maxPenteScore, data.totalPenteScore);
                   if (typeof data.totalShobuScore === "number") maxShobuScore = Math.max(maxShobuScore, data.totalShobuScore);
@@ -2840,6 +2957,7 @@ useEffect(() => {
 
                     badgeList.forEach((bData: any) => {
                       const id = typeof bData === "string" ? bData : bData.id;
+                      if (!id || id === DEPRECATED_HARD_BADGE_ID) return;
                       const bDiff =
                         typeof bData === "object" && bData !== null
                           ? bData.difficulty || "normale"
@@ -2889,7 +3007,12 @@ useEffect(() => {
                       if (typeof lbData.totalDomineeringScore === "number") maxDomineeringScore = Math.max(maxDomineeringScore, lbData.totalDomineeringScore);
                       if (typeof lbData.totalAbaloneScore === "number") maxAbaloneScore = Math.max(maxAbaloneScore, lbData.totalAbaloneScore);
                       if (typeof lbData.totalHexScore === "number") maxHexScore = Math.max(maxHexScore, lbData.totalHexScore);
-                      if (typeof lbData.totalChainTriangleScore === "number") maxChainTriangleScore = Math.max(maxChainTriangleScore, lbData.totalChainTriangleScore);
+                      const lbCtGames = Number(lbData.totalGamesTarget?.chain_triangle) || 0;
+                      maxChainTriangleGames = Math.max(maxChainTriangleGames, lbCtGames);
+                      if (typeof lbData.totalChainTriangleScore === "number") {
+                        const cleanLbCt = sanitizeChainTriangleScore(lbData.totalChainTriangleScore, Math.max(lbCtGames, maxChainTriangleGames), lbData);
+                        maxChainTriangleScore = Math.max(maxChainTriangleScore, cleanLbCt);
+                      }
                       if (typeof lbData.totalOrbitoScore === "number") maxOrbitoScore = Math.max(maxOrbitoScore, lbData.totalOrbitoScore);
                       if (typeof lbData.totalPenteScore === "number") maxPenteScore = Math.max(maxPenteScore, lbData.totalPenteScore);
                       if (typeof lbData.totalShobuScore === "number") maxShobuScore = Math.max(maxShobuScore, lbData.totalShobuScore);
@@ -2914,6 +3037,9 @@ useEffect(() => {
                   restoredStats.totalAbaloneScore = maxAbaloneScore;
                   restoredStats.totalHexScore = maxHexScore;
                   restoredStats.totalChainTriangleScore = maxChainTriangleScore;
+                  if (mostRecentData.chainTriangleStats) {
+                    restoredStats.chainTriangleStats = mostRecentData.chainTriangleStats;
+                  }
                   restoredStats.totalOrbitoScore = maxOrbitoScore;
                   restoredStats.totalPenteScore = maxPenteScore;
                   restoredStats.totalShobuScore = maxShobuScore;
@@ -3006,7 +3132,16 @@ useEffect(() => {
                     if (maxDomineeringScore > (newStats.totalDomineeringScore || 0)) { newStats.totalDomineeringScore = maxDomineeringScore; changed = true; }
                     if (maxAbaloneScore > (newStats.totalAbaloneScore || 0)) { newStats.totalAbaloneScore = maxAbaloneScore; changed = true; }
                     if (maxHexScore > (newStats.totalHexScore || 0)) { newStats.totalHexScore = maxHexScore; changed = true; }
-                    if (maxChainTriangleScore > (newStats.totalChainTriangleScore || 0)) { newStats.totalChainTriangleScore = maxChainTriangleScore; changed = true; }
+                    const combinedCtGames = Math.max(countChainTriangleGamesFromRecord(newStats), maxChainTriangleGames);
+                    const sanitizedLocalCt = sanitizeChainTriangleScore(newStats.totalChainTriangleScore, combinedCtGames, newStats);
+                    if (sanitizedLocalCt !== (newStats.totalChainTriangleScore || 0)) {
+                      newStats.totalChainTriangleScore = sanitizedLocalCt;
+                      changed = true;
+                    }
+                    if (maxChainTriangleScore > (newStats.totalChainTriangleScore || 0)) {
+                      newStats.totalChainTriangleScore = maxChainTriangleScore;
+                      changed = true;
+                    }
                     if (maxOrbitoScore > (newStats.totalOrbitoScore || 0)) { newStats.totalOrbitoScore = maxOrbitoScore; changed = true; }
                     if (maxPenteScore > (newStats.totalPenteScore || 0)) { newStats.totalPenteScore = maxPenteScore; changed = true; }
                     if (maxShobuScore > (newStats.totalShobuScore || 0)) { newStats.totalShobuScore = maxShobuScore; changed = true; }
@@ -4453,7 +4588,8 @@ useEffect(() => {
         isRandomAbaloneTheme,
         badukStoneColor,
         quartoBoardStyle,
-        pylosBoardStyle
+        pylosBoardStyle,
+        pylosViewMode
       };
       const jsonStr = JSON.stringify(stateToSave);
       await saveStorageItem(`wallgo_saved_game_${gameMode}`, jsonStr);
@@ -4526,6 +4662,7 @@ useEffect(() => {
         if (saved.badukStoneColor) setBadukStoneColor(saved.badukStoneColor);
         if (saved.quartoBoardStyle) setQuartoBoardStyle(saved.quartoBoardStyle);
         if (saved.pylosBoardStyle) setPylosBoardStyle(saved.pylosBoardStyle);
+        if (saved.pylosViewMode === "2d" || saved.pylosViewMode === "3d") setPylosViewMode(saved.pylosViewMode);
         setGameState(saved.gameState);
         enterFullScreen();
         hideMobileAddressBar();
@@ -5443,7 +5580,6 @@ useEffect(() => {
             }
 
             if (difficulty === "estrema" || difficulty === "maestro") {
-              addBadge("maestro");
               if (gameState.gameMode === "chain_triangle") {
                 addBadge("chain_triangle_hard");
               }
@@ -5464,6 +5600,17 @@ useEffect(() => {
               }
               if (gameState.gameMode === "domineering") {
                 addBadge("domineering_extreme");
+              }
+            }
+
+            if (
+              difficulty === "maestro" &&
+              (!gameState.gameMode || gameState.gameMode === "dominio")
+            ) {
+              if (gameState.wallGoVersion === "v2") {
+                addBadge("wallgo_v2_master", "maestro");
+              } else {
+                addBadge("wallgo_v1_master", "maestro");
               }
             }
           }
@@ -5677,10 +5824,17 @@ useEffect(() => {
                 const deviceData = deviceSnap.exists() ? deviceSnap.data() : {};
 
                 // Protezione contro sovrascrittura accidentale di un punteggio cloud più alto (es. dopo ripristino da bug migrazione)
-                const sanitizedDeviceCloudScore =
+                const cloudDeviceHadDeprecatedHardBadge = hasDeprecatedHardMaestroBadge(deviceData.badges);
+                let sanitizedDeviceCloudScore =
                   typeof deviceData.totalScore === "number"
                     ? sanitizeZioSebWallGoScore(userName, deviceData.totalScore)
                     : 0;
+                if (cloudDeviceHadDeprecatedHardBadge) {
+                  sanitizedDeviceCloudScore = Math.max(
+                    0,
+                    Number((sanitizedDeviceCloudScore - DEPRECATED_HARD_BADGE_POINTS).toFixed(6)),
+                  );
+                }
                 newStats.totalScore = sanitizeZioSebWallGoScore(userName, newStats.totalScore);
                 if (
                   typeof deviceData.totalScore === "number" &&
@@ -5755,9 +5909,14 @@ useEffect(() => {
                   updates.firstGamePlayedAt = now;
                 }
 
-                if (newStats.badges && newStats.badges.length > 0) {
+                if ((newStats.badges && newStats.badges.length > 0) || cloudDeviceHadDeprecatedHardBadge) {
                   updates.badges = {};
-                  newStats.badges.forEach((b: any) => {
+                  if (cloudDeviceHadDeprecatedHardBadge) {
+                    updates.badges[DEPRECATED_HARD_BADGE_ID] = deleteField();
+                  }
+                  (newStats.badges || []).forEach((b: any) => {
+                    const id = typeof b === "object" ? b.id : b;
+                    if (!id || id === DEPRECATED_HARD_BADGE_ID) return;
                     if (typeof b === "object") {
                       updates.badges[b.id] = {
                         date: b.date,
@@ -5932,6 +6091,7 @@ useEffect(() => {
                     d.id === deviceId && newStats.badges !== undefined ? newStats.badges : data.badges;
                   if (deviceBadges) {
                     const processBadge = (badgeId: string, bData: any) => {
+                        if (!badgeId || badgeId === DEPRECATED_HARD_BADGE_ID) return;
                         const bDiff = typeof bData === "object" && bData !== null ? bData.difficulty || "normale" : "normale";
                         const existing = allUniqueBadges.get(badgeId);
                         if (!existing) {
@@ -5967,14 +6127,33 @@ useEffect(() => {
                     ? new Date(lastActiveStr).getTime()
                     : 0;
 
-                  // Usa il punteggio aggiornato se è il dispositivo corrente, altrimenti quello del DB (sanificando eventuali vecchi score duplicati)
+                  // Usa il punteggio aggiornato se è il dispositivo corrente, altrimenti quello del DB (sanificando eventuali vecchi score duplicati o badge Difficile rimossi)
                   const rawDocScore =
                     d.id === deviceId
                       ? newStats.totalScore || 0
                       : data.totalScore || 0;
-                  const docScore = sanitizeZioSebWallGoScore(userName, rawDocScore);
-                  if (d.id !== deviceId && typeof data.totalScore === "number" && docScore !== data.totalScore) {
-                    updateDoc(doc(db, "devices", d.id), { totalScore: docScore }).catch(() => {});
+                  const otherDeviceHadDeprecatedHardBadge =
+                    d.id !== deviceId && hasDeprecatedHardMaestroBadge(data.badges);
+                  let docScore = sanitizeZioSebWallGoScore(userName, rawDocScore);
+                  if (otherDeviceHadDeprecatedHardBadge) {
+                    docScore = Math.max(
+                      0,
+                      Number((docScore - DEPRECATED_HARD_BADGE_POINTS).toFixed(6)),
+                    );
+                  }
+                  if (
+                    d.id !== deviceId &&
+                    ((typeof data.totalScore === "number" && docScore !== data.totalScore) || otherDeviceHadDeprecatedHardBadge)
+                  ) {
+                    const patch: any = { totalScore: docScore };
+                    if (otherDeviceHadDeprecatedHardBadge) {
+                      patch.badges = buildCleanBadgesMapWithoutDeprecated(data.badges, now);
+                      patch.osVersion = typeof data.osVersion === "string" ? data.osVersion : "unknown";
+                      patch.model = typeof data.model === "string" ? data.model : "unknown";
+                      patch.platform = typeof data.platform === "string" ? data.platform : "web";
+                      patch.lastActive = typeof data.lastActive === "string" && /^\d{4}-\d{2}-\d{2}T/.test(data.lastActive) ? data.lastActive : now;
+                    }
+                    updateDoc(doc(db, "devices", d.id), patch).catch(() => {});
                   }
                   const docFugaScore =
                     d.id === deviceId
@@ -5996,10 +6175,26 @@ useEffect(() => {
                     d.id === deviceId
                       ? newStats.totalHexScore || 0
                       : data.totalHexScore || 0;
-                  const docChainTriangleScore =
+                  const rawDocChainTriangleScore =
                     d.id === deviceId
                       ? newStats.totalChainTriangleScore || 0
                       : data.totalChainTriangleScore || 0;
+                  const ctRecordForSanitize = d.id === deviceId ? newStats : data;
+                  const docChainTriangleScore = sanitizeChainTriangleScore(
+                    rawDocChainTriangleScore,
+                    countChainTriangleGamesFromRecord(ctRecordForSanitize),
+                    ctRecordForSanitize
+                  );
+                  if (d.id !== deviceId && typeof data.totalChainTriangleScore === "number" && docChainTriangleScore !== data.totalChainTriangleScore) {
+                    updateDoc(doc(db, "devices", d.id), {
+                      totalChainTriangleScore: docChainTriangleScore,
+                      chainTriangle50Cleaned: true,
+                      osVersion: typeof data.osVersion === "string" ? data.osVersion : "unknown",
+                      model: typeof data.model === "string" ? data.model : "unknown",
+                      platform: typeof data.platform === "string" ? data.platform : "web",
+                      lastActive: typeof data.lastActive === "string" && /^\d{4}-\d{2}-\d{2}T/.test(data.lastActive) ? data.lastActive : now,
+                    }).catch(() => {});
+                  }
                   const docPenteScore =
                     d.id === deviceId
                       ? newStats.totalPenteScore || 0
@@ -10317,13 +10512,19 @@ useEffect(() => {
                   <label className="text-[9px] font-black text-slate-500 uppercase px-1 tracking-widest">
                     {t.difficulty}
                   </label>
-                  <div className="flex gap-2">
-                    {((gameMode === "baduk" ? ["normale", "difficile", "estrema", "maestro"] : ["normale", "difficile", "estrema"]) as Difficulty[]).map(
+                  <div className="flex gap-1.5">
+                    {((gameMode === "baduk" || gameMode === "dominio" ? ["normale", "difficile", "estrema", "maestro"] : ["normale", "difficile", "estrema"]) as Difficulty[]).map(
                       (d) => (
                         <button
                           key={d}
                           onClick={() => handleDifficultyClick(d)}
-                          className={`flex-1 py-1.5 min-w-[65px] rounded-xl font-bold capitalize transition-all text-xs ${difficulty === d ? "bg-emerald-600 shadow-lg text-white" : "bg-slate-800 text-slate-300"}`}
+                          className={`flex-1 py-2 px-1 min-w-0 rounded-xl font-bold capitalize transition-all text-[11px] sm:text-xs truncate ${
+                            difficulty === d
+                              ? d === "maestro"
+                                ? "bg-amber-600 shadow-lg text-white ring-1 ring-amber-400/50"
+                                : "bg-emerald-600 shadow-lg text-white"
+                              : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                          }`}
                         >
                           {d === "normale"
                             ? t.normal
@@ -10331,7 +10532,7 @@ useEffect(() => {
                               ? t.hard
                               : d === "estrema"
                                 ? (t as any).extreme
-                                : "Maestro"}
+                                : (t as any).master || "Maestro"}
                         </button>
                       ),
                     )}
@@ -11365,6 +11566,13 @@ useEffect(() => {
                   player2Name={gameState.players[1]?.name || "AI"}
                   language={language}
                   boardStyle={pylosBoardStyle}
+                  viewMode={pylosViewMode}
+                  onChangeViewMode={(mode) => {
+                    setPylosViewMode(mode);
+                    try {
+                      localStorage.setItem("wallgo_pylos_view_mode", mode);
+                    } catch (e) {}
+                  }}
                 />
               ) : gameMode === "yinsh" && gameState.yinshState ? (
                 <YinshBoard gameState={gameState.yinshState} onPointClick={handleYinshPointClick} currentPlayerId={currentPlayer.id} />
@@ -12643,9 +12851,14 @@ useEffect(() => {
                               name: (t as any).badgeAmazonsHard || "Guerriero",
                             },
                             {
-                              id: "maestro",
-                              icon: "🍡",
-                              name: (t as any).badgeMaster || "Maestro Dango",
+                              id: "wallgo_v1_master",
+                              icon: "🏛️",
+                              name: (t as any).badgeWallGoV1Master || "Maestro Wall Go I",
+                            },
+                            {
+                              id: "wallgo_v2_master",
+                              icon: "⚡",
+                              name: (t as any).badgeWallGoV2Master || "Maestro Wall Go II",
                             },
                             {
                               id: "baduk_extreme",
@@ -14078,6 +14291,61 @@ useEffect(() => {
                                       : "Classic"}
                             </button>
                           </div>
+                          {gameMode === "pylos" && (
+                            <div className="space-y-1.5 flex flex-col pt-1.5">
+                              <label className="text-[9px] font-black text-slate-500 uppercase px-1 tracking-widest text-sky-400">
+                                {language === "it"
+                                  ? "Visualizzazione Scacchiera"
+                                  : language === "fr"
+                                    ? "Vue du Plateau"
+                                    : language === "de"
+                                      ? "Brett-Ansicht"
+                                      : language === "es"
+                                        ? "Vista del Tablero"
+                                        : "Board View"}
+                              </label>
+                              <div className="flex items-center gap-2 px-1">
+                                <button
+                                  onClick={() => {
+                                    setPylosViewMode("3d");
+                                    try {
+                                      localStorage.setItem("wallgo_pylos_view_mode", "3d");
+                                    } catch (e) {}
+                                  }}
+                                  className={`flex-1 py-2 rounded-xl font-bold transition-colors border ${pylosViewMode === "3d" ? "bg-sky-600 border-sky-400 text-white" : "bg-slate-800 border-transparent text-slate-400"}`}
+                                >
+                                  {language === "it"
+                                    ? "3D Piramide"
+                                    : language === "fr"
+                                      ? "3D Pyramide"
+                                      : language === "de"
+                                        ? "3D Pyramide"
+                                        : language === "es"
+                                          ? "3D Pirámide"
+                                          : "3D Pyramid"}
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    setPylosViewMode("2d");
+                                    try {
+                                      localStorage.setItem("wallgo_pylos_view_mode", "2d");
+                                    } catch (e) {}
+                                  }}
+                                  className={`flex-1 py-2 rounded-xl font-bold transition-colors border ${pylosViewMode === "2d" ? "bg-sky-600 border-sky-400 text-white" : "bg-slate-800 border-transparent text-slate-400"}`}
+                                >
+                                  {language === "it"
+                                    ? "2D Dall'Alto"
+                                    : language === "fr"
+                                      ? "2D Vue du Dessus"
+                                      : language === "de"
+                                        ? "2D Draufsicht"
+                                        : language === "es"
+                                          ? "2D Cenital"
+                                          : "2D Top-Down"}
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       ) : null}
                     </>
@@ -17105,7 +17373,9 @@ useEffect(() => {
                       ? t.normal
                       : selectedBadge.difficulty === "difficile"
                         ? t.hard
-                        : (t as any).extreme}
+                        : selectedBadge.difficulty === "estrema"
+                          ? (t as any).extreme
+                          : (t as any).master || "Maestro"}
                   </span>
                 )}
               </div>

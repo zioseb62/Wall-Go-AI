@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { collection, query, orderBy, limit, getDocs, where, getCountFromServer, doc, getDoc, deleteDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { translations } from '../utils/translations';
 import { Language, PlayerStats } from '../types';
 import { isSimulatedPlayerExpired } from '../utils/simulatedLeaderboard';
+import { sanitizeChainTriangleScore, countChainTriangleGamesFromRecord } from '../utils/storage';
 
 interface LeaderboardEntry {
   id: string;
@@ -27,12 +28,16 @@ interface LeaderboardModalProps {
 export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose, language, currentUserName, userLocation, currentScore, deviceId, stats, onBadgeClick, isAdmin = false, isInline = false }) => {
   const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
   const [loading, setLoading] = useState(true);
+  const [connectionError, setConnectionError] = useState(false);
+  const [retryToken, setRetryToken] = useState(0);
   const [currentPage, setCurrentPage] = useState<number>(0);
   const [myRank, setMyRank] = useState<number | null>(null);
   const [myAggregatedScore, setMyAggregatedScore] = useState<number>(currentScore);
   const [myTotalGamesLabel, setMyTotalGamesLabel] = useState<number>(0);
   const [activeTab, setActiveTab] = useState<'leaderboard' | 'stats' | 'badges'>('leaderboard');
   const [leaderboardMode, setLeaderboardMode] = useState<'dominio' | 'corsa' | 'amazons' | 'domineering' | 'abalone' | 'orbito' | 'hex' | 'pente' | 'chain_triangle' | 'shobu' | 'yinsh' | 'onitama' | 'baduk' | 'stratego' | 'quarto' | 'pylos' | 'generale'>('generale');
+  const statsRef = useRef<PlayerStats | undefined>(stats);
+  statsRef.current = stats;
   const t = translations[language];
 
   useEffect(() => {
@@ -40,12 +45,54 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose, lan
   }, [leaderboardMode]);
 
   useEffect(() => {
+    let cancelled = false;
+
+    const isTransientFirestoreError = (err: any): boolean => {
+      const code = String(err?.code || '').toLowerCase();
+      const msg = String(err?.message || '').toLowerCase();
+      return (
+        code === 'unavailable' ||
+        code === 'deadline-exceeded' ||
+        code === 'aborted' ||
+        msg.includes('connection failed') ||
+        msg.includes('offline') ||
+        msg.includes('network') ||
+        msg.includes('timeout')
+      );
+    };
+
+    const runWithRetry = async <T,>(fn: () => Promise<T>, maxRetries: number = 2): Promise<T> => {
+      let lastErr: any;
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        try {
+          return await fn();
+        } catch (err) {
+          lastErr = err;
+          if (cancelled || attempt >= maxRetries || !isTransientFirestoreError(err)) {
+            throw err;
+          }
+          await new Promise((res) => setTimeout(res, 600 * (attempt + 1)));
+        }
+      }
+      throw lastErr;
+    };
+
     const fetchLeaderboard = async () => {
+      if (!db) {
+        setConnectionError(true);
+        setLoading(false);
+        return;
+      }
+
       setLoading(true);
+      setConnectionError(false);
       try {
+        const currentStats = statsRef.current;
         const scoreField = leaderboardMode === 'pylos' ? 'totalPylosScore' : (leaderboardMode === 'quarto' ? 'totalQuartoScore' : (leaderboardMode === 'stratego' ? 'totalStrategoScore' : (leaderboardMode === 'baduk' ? 'totalBadukScore' : (leaderboardMode === 'pente' ? 'totalPenteScore' : (leaderboardMode === 'chain_triangle' ? 'totalChainTriangleScore' : (leaderboardMode === 'shobu' ? 'totalShobuScore' : (leaderboardMode === 'yinsh' ? 'totalYinshScore' : (leaderboardMode === 'onitama' ? 'totalOnitamaScore' : (leaderboardMode === 'orbito' ? 'totalOrbitoScore' : (leaderboardMode === 'corsa' ? 'totalFugaScore' : (leaderboardMode === 'amazons' ? 'totalAmazonsScore' : (leaderboardMode === 'domineering' ? 'totalDomineeringScore' : (leaderboardMode === 'abalone' ? 'totalAbaloneScore' : (leaderboardMode === 'hex' ? 'totalHexScore' : (leaderboardMode === 'generale' ? 'totalScoreOverall' : 'totalScore')))))))))))))));
         const q = query(collection(db, 'leaderboard'), orderBy(scoreField, 'desc'), limit(200));
-        const snapshot = await getDocs(q);
+        const snapshot = await runWithRetry(() => getDocs(q));
+        if (cancelled) return;
+
         const data: LeaderboardEntry[] = [];
         const nowTime = Date.now();
         const expiredDeletions: Promise<any>[] = [];
@@ -63,13 +110,27 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose, lan
             }
             docData.totalScore = cleanBase;
           }
+          if (typeof docData.totalChainTriangleScore === 'number' && docData.totalChainTriangleScore > 0) {
+            const ctGames = Number(docData.totalGamesTarget?.chain_triangle) || 0;
+            const cleanCt = sanitizeChainTriangleScore(docData.totalChainTriangleScore, ctGames, docData);
+            if (cleanCt !== docData.totalChainTriangleScore) {
+              const delta = docData.totalChainTriangleScore - cleanCt;
+              docData.totalChainTriangleScore = cleanCt;
+              if (typeof docData.totalScoreOverall === 'number') {
+                docData.totalScoreOverall = Math.max(0, Number((docData.totalScoreOverall - delta).toFixed(6)));
+              }
+            }
+          }
           data.push({ id: docSnap.id, ...docData } as LeaderboardEntry);
         });
+
+        data.sort((a, b) => (Number((b as any)[scoreField]) || 0) - (Number((a as any)[scoreField]) || 0));
 
         if (expiredDeletions.length > 0) {
           Promise.all(expiredDeletions).catch(() => {});
         }
 
+        if (cancelled) return;
         setEntries(data);
 
         if (currentUserName) {
@@ -77,63 +138,100 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose, lan
             ? `${currentUserName.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${userLocation.toLowerCase().replace(/[^a-z0-9]/g, '_')}`
             : currentUserName.toLowerCase().replace(/[^a-z0-9]/g, '_');
           let actualScore = 0;
+          const cleanLocalChainTriangle = sanitizeChainTriangleScore(
+            (currentStats as any)?.totalChainTriangleScore,
+            countChainTriangleGamesFromRecord(currentStats),
+            currentStats
+          );
           if (leaderboardMode === 'corsa') {
-             actualScore = stats?.totalFugaScore ?? 0;
+             actualScore = currentStats?.totalFugaScore ?? 0;
           } else if (leaderboardMode === 'amazons') {
-             actualScore = stats?.totalAmazonsScore ?? 0;
+             actualScore = currentStats?.totalAmazonsScore ?? 0;
           } else if (leaderboardMode === 'domineering') {
-             actualScore = stats?.totalDomineeringScore ?? 0;
+             actualScore = currentStats?.totalDomineeringScore ?? 0;
           } else if (leaderboardMode === 'abalone') {
-             actualScore = stats?.totalAbaloneScore ?? 0;
+             actualScore = currentStats?.totalAbaloneScore ?? 0;
           } else if (leaderboardMode === 'orbito') {
-             actualScore = (stats as any)?.totalOrbitoScore ?? 0;
+             actualScore = (currentStats as any)?.totalOrbitoScore ?? 0;
           } else if (leaderboardMode === 'hex') {
-             actualScore = (stats as any)?.totalHexScore ?? 0;
+             actualScore = (currentStats as any)?.totalHexScore ?? 0;
           } else if (leaderboardMode === 'dominio') {
-             actualScore = stats?.totalScore ?? currentScore;
+             actualScore = currentStats?.totalScore ?? currentScore;
           } else if (leaderboardMode === 'pente') {
-             actualScore = (stats as any)?.totalPenteScore ?? 0;
+             actualScore = (currentStats as any)?.totalPenteScore ?? 0;
           } else if (leaderboardMode === 'chain_triangle') {
-             actualScore = (stats as any)?.totalChainTriangleScore ?? 0;
+             actualScore = cleanLocalChainTriangle;
           } else if (leaderboardMode === 'shobu') {
-             actualScore = (stats as any)?.totalShobuScore ?? 0;
+             actualScore = (currentStats as any)?.totalShobuScore ?? 0;
           } else if (leaderboardMode === 'yinsh') {
-             actualScore = (stats as any)?.totalYinshScore ?? 0;
+             actualScore = (currentStats as any)?.totalYinshScore ?? 0;
           } else if (leaderboardMode === 'onitama') {
-             actualScore = (stats as any)?.totalOnitamaScore ?? 0;
+             actualScore = (currentStats as any)?.totalOnitamaScore ?? 0;
           } else if (leaderboardMode === 'baduk') {
-             actualScore = (stats as any)?.totalBadukScore ?? 0;
+             actualScore = (currentStats as any)?.totalBadukScore ?? 0;
           } else if (leaderboardMode === 'stratego') {
-             actualScore = (stats as any)?.totalStrategoScore ?? 0;
+             actualScore = (currentStats as any)?.totalStrategoScore ?? 0;
           } else if (leaderboardMode === 'quarto') {
-             actualScore = (stats as any)?.totalQuartoScore ?? 0;
+             actualScore = (currentStats as any)?.totalQuartoScore ?? 0;
           } else if (leaderboardMode === 'pylos') {
-             actualScore = (stats as any)?.totalPylosScore ?? 0;
+             actualScore = (currentStats as any)?.totalPylosScore ?? 0;
           } else {
-             actualScore = (stats?.totalScore || 0) + (stats?.totalFugaScore || 0) + (stats?.totalAmazonsScore || 0) + (stats?.totalDomineeringScore || 0) + ((stats as any)?.totalAbaloneScore || 0) + ((stats as any)?.totalHexScore || 0) + ((stats as any)?.totalOrbitoScore || 0) + ((stats as any)?.totalPenteScore || 0) + ((stats as any)?.totalChainTriangleScore || 0) + ((stats as any)?.totalShobuScore || 0) + ((stats as any)?.totalYinshScore || 0) + ((stats as any)?.totalOnitamaScore || 0) + ((stats as any)?.totalBadukScore || 0) + ((stats as any)?.totalStrategoScore || 0) + ((stats as any)?.totalQuartoScore || 0) + ((stats as any)?.totalPylosScore || 0);
+             actualScore = (currentStats?.totalScore || 0) + (currentStats?.totalFugaScore || 0) + (currentStats?.totalAmazonsScore || 0) + (currentStats?.totalDomineeringScore || 0) + ((currentStats as any)?.totalAbaloneScore || 0) + ((currentStats as any)?.totalHexScore || 0) + ((currentStats as any)?.totalOrbitoScore || 0) + ((currentStats as any)?.totalPenteScore || 0) + cleanLocalChainTriangle + ((currentStats as any)?.totalShobuScore || 0) + ((currentStats as any)?.totalYinshScore || 0) + ((currentStats as any)?.totalOnitamaScore || 0) + ((currentStats as any)?.totalBadukScore || 0) + ((currentStats as any)?.totalStrategoScore || 0) + ((currentStats as any)?.totalQuartoScore || 0) + ((currentStats as any)?.totalPylosScore || 0);
           }
-          
-          if (slug) {
-            const myDoc = await getDoc(doc(db, 'leaderboard', slug));
-            if (myDoc.exists()) {
-              const data = { ...myDoc.data() };
-              if (slug.startsWith('zioseb') && typeof data.totalScore === 'number' && data.totalScore > 2400) {
-                const cleanBase = Number((data.totalScore - 1180.8211157937977).toFixed(6));
-                if (typeof data.totalScoreOverall === 'number') {
-                  data.totalScoreOverall = Math.max(0, data.totalScoreOverall - (data.totalScore - cleanBase));
+
+          let matchedEntryIdx = slug ? data.findIndex((e) => e.id === slug) : -1;
+          if (matchedEntryIdx >= 0) {
+            const matched = data[matchedEntryIdx] as any;
+            const dbScore = matched[scoreField];
+            if (dbScore !== undefined && dbScore !== null) {
+              actualScore = dbScore;
+            }
+            if (leaderboardMode === 'generale') {
+              setMyTotalGamesLabel(matched.totalGamesOverall || 0);
+            } else if (leaderboardMode === 'dominio') {
+              setMyTotalGamesLabel(matched.totalGamesTarget?.generale || 0);
+            } else {
+              setMyTotalGamesLabel(matched.totalGamesTarget?.[leaderboardMode] || 0);
+            }
+          } else if (slug) {
+            let myDoc: any = null;
+            try {
+              myDoc = await runWithRetry(() => getDoc(doc(db, 'leaderboard', slug)), 1);
+            } catch {
+              myDoc = null;
+            }
+            if (cancelled) return;
+
+            if (myDoc && myDoc.exists()) {
+              const docData = { ...myDoc.data() };
+              if (slug.startsWith('zioseb') && typeof docData.totalScore === 'number' && docData.totalScore > 2400) {
+                const cleanBase = Number((docData.totalScore - 1180.8211157937977).toFixed(6));
+                if (typeof docData.totalScoreOverall === 'number') {
+                  docData.totalScoreOverall = Math.max(0, docData.totalScoreOverall - (docData.totalScore - cleanBase));
                 }
-                data.totalScore = cleanBase;
+                docData.totalScore = cleanBase;
               }
-              const dbScore = data[scoreField];
+              if (typeof docData.totalChainTriangleScore === 'number' && docData.totalChainTriangleScore > 0) {
+                const ctGames = Number(docData.totalGamesTarget?.chain_triangle) || 0;
+                const cleanCt = sanitizeChainTriangleScore(docData.totalChainTriangleScore, ctGames, docData);
+                if (cleanCt !== docData.totalChainTriangleScore) {
+                  const delta = docData.totalChainTriangleScore - cleanCt;
+                  docData.totalChainTriangleScore = cleanCt;
+                  if (typeof docData.totalScoreOverall === 'number') {
+                    docData.totalScoreOverall = Math.max(0, Number((docData.totalScoreOverall - delta).toFixed(6)));
+                  }
+                }
+              }
+              const dbScore = docData[scoreField];
               if (dbScore !== undefined && dbScore !== null) {
                  actualScore = dbScore;
               }
               if (leaderboardMode === 'generale') {
-                 setMyTotalGamesLabel(data.totalGamesOverall || 0);
+                 setMyTotalGamesLabel(docData.totalGamesOverall || 0);
               } else if (leaderboardMode === 'dominio') {
-                 setMyTotalGamesLabel(data.totalGamesTarget?.generale || 0);
+                 setMyTotalGamesLabel(docData.totalGamesTarget?.generale || 0);
               } else {
-                 setMyTotalGamesLabel(data.totalGamesTarget?.[leaderboardMode] || 0);
+                 setMyTotalGamesLabel(docData.totalGamesTarget?.[leaderboardMode] || 0);
               }
             } else {
               const calcGamesObj = (obj: any) => {
@@ -145,22 +243,22 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose, lan
                 });
                 return sum;
               };
-              const baseG = calcGamesObj(stats?.[2]) + calcGamesObj(stats?.[3]) + calcGamesObj(stats?.[4]) + calcGamesObj(stats?.stats);
-              const corsaG = calcGamesObj(stats?.corsaStats);
-              const amazonsG = calcGamesObj(stats?.amazonsStats);
-              const domineeringG = calcGamesObj(stats?.domineeringStats);
-              const abaloneG = calcGamesObj(stats?.abaloneStats);
-              const hexG = calcGamesObj(stats?.hexStats);
-              const chainG = calcGamesObj(stats?.chainTriangleStats);
-              const penteG = calcGamesObj(stats?.penteStats);
-              const shobuG = calcGamesObj(stats?.shobuStats);
-              const yinshG = calcGamesObj(stats?.yinshStats);
-              const onitamaG = calcGamesObj(stats?.onitamaStats);
-              const orbitoG = calcGamesObj(stats?.orbitoStats);
-              const badukG = calcGamesObj(stats?.badukStats);
-              const strategoG = calcGamesObj(stats?.strategoStats);
-              const quartoG = calcGamesObj((stats as any)?.quartoStats);
-              const pylosG = calcGamesObj((stats as any)?.pylosStats);
+              const baseG = calcGamesObj(currentStats?.[2]) + calcGamesObj(currentStats?.[3]) + calcGamesObj(currentStats?.[4]) + calcGamesObj(currentStats?.stats);
+              const corsaG = calcGamesObj(currentStats?.corsaStats);
+              const amazonsG = calcGamesObj(currentStats?.amazonsStats);
+              const domineeringG = calcGamesObj(currentStats?.domineeringStats);
+              const abaloneG = calcGamesObj(currentStats?.abaloneStats);
+              const hexG = calcGamesObj(currentStats?.hexStats);
+              const chainG = calcGamesObj(currentStats?.chainTriangleStats);
+              const penteG = calcGamesObj(currentStats?.penteStats);
+              const shobuG = calcGamesObj(currentStats?.shobuStats);
+              const yinshG = calcGamesObj(currentStats?.yinshStats);
+              const onitamaG = calcGamesObj(currentStats?.onitamaStats);
+              const orbitoG = calcGamesObj(currentStats?.orbitoStats);
+              const badukG = calcGamesObj(currentStats?.badukStats);
+              const strategoG = calcGamesObj(currentStats?.strategoStats);
+              const quartoG = calcGamesObj((currentStats as any)?.quartoStats);
+              const pylosG = calcGamesObj((currentStats as any)?.pylosStats);
 
               if (leaderboardMode === 'generale') {
                 setMyTotalGamesLabel(baseG + corsaG + amazonsG + domineeringG + abaloneG + hexG + chainG + penteG + shobuG + yinshG + onitamaG + orbitoG + badukG + strategoG + quartoG + pylosG);
@@ -177,23 +275,55 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose, lan
               }
             }
           }
+          if (cancelled) return;
           setMyAggregatedScore(actualScore);
 
-          const rankQuery = query(collection(db, 'leaderboard'), where(scoreField, '>', actualScore));
-          const rankSnapshot = await getCountFromServer(rankQuery);
-          setMyRank(rankSnapshot.data().count + 1);
+          if (matchedEntryIdx >= 0) {
+            setMyRank(matchedEntryIdx + 1);
+          } else {
+            // Compute rank locally if within fetched slice; only query aggregation count if needed, safely catching transient failures
+            const higherInFetched = data.filter((e) => (Number((e as any)[scoreField]) || 0) > actualScore).length;
+            if (data.length < 200) {
+              setMyRank(higherInFetched + 1);
+            } else {
+              try {
+                const rankQuery = query(collection(db, 'leaderboard'), where(scoreField, '>', actualScore));
+                const rankSnapshot = await runWithRetry(() => getCountFromServer(rankQuery), 1);
+                if (!cancelled) {
+                  setMyRank(rankSnapshot.data().count + 1);
+                }
+              } catch {
+                if (!cancelled) {
+                  setMyRank(higherInFetched + 1);
+                }
+              }
+            }
+          }
         }
-      } catch (e) {
-        console.error("Error fetching leaderboard:", e);
+      } catch (e: any) {
+        if (!cancelled) {
+          if (isTransientFirestoreError(e)) {
+            console.warn("Leaderboard temporarily unreachable:", e?.message || e);
+          } else {
+            console.error("Error fetching leaderboard:", e);
+          }
+          setConnectionError(true);
+        }
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     };
 
     if (activeTab === 'leaderboard') {
         fetchLeaderboard();
     }
-  }, [currentScore, currentUserName, activeTab, leaderboardMode, stats]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentScore, currentUserName, userLocation, activeTab, leaderboardMode, retryToken]);
 
   const pageSize = 10;
   const totalPages = Math.max(1, Math.ceil(entries.length / pageSize));
@@ -277,7 +407,22 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose, lan
                 ) : (
                 <div className="flex-1 overflow-y-auto pr-2 custom-scrollbar space-y-2">
                     {displayedEntries.length === 0 ? (
-                    <div className="text-center py-10 text-slate-500 font-bold">Nessun dato disponibile</div>
+                    <div className="text-center py-10 text-slate-500 font-bold flex flex-col items-center gap-3">
+                      <span>
+                        {connectionError
+                          ? (language === 'it' ? 'Connessione alla classifica non disponibile' : 'Leaderboard connection unavailable')
+                          : (language === 'it' ? 'Nessun dato disponibile' : 'No data available')}
+                      </span>
+                      {connectionError && (
+                        <button
+                          type="button"
+                          onClick={() => setRetryToken((n) => n + 1)}
+                          className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-black uppercase tracking-wide transition-colors"
+                        >
+                          {language === 'it' ? 'Riprova' : 'Retry'}
+                        </button>
+                      )}
+                    </div>
                     ) : (
                     displayedEntries.map((entry, idx) => {
                         const globalRank = startIndex + idx + 1;
@@ -453,7 +598,8 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose, lan
                               abalone_hard: 20,
                               hex_hard: 20,
                               orbito_hard: 20,
-                              maestro: 30,
+                              wallgo_v1_master: 20,
+                              wallgo_v2_master: 20,
                               fuga_hard: 20,
                               amazons_hard: 20,
                               chain_triangle_medium: 10,
@@ -592,7 +738,8 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose, lan
                         { id: 'chain_triangle_medium', icon: '🔺', name: (t as any).badgeChainTriangleMedium || "Pensatore di Triangoli", desc: (t as any).badgeChainTriangleMediumDesc || "Vinci una partita a livello Medio in CHAIN TRIANGLE" },
                         { id: 'chain_triangle_hard', icon: '🌋', name: (t as any).badgeChainTriangleHard || "Maestro dei Triangoli", desc: (t as any).badgeChainTriangleHardDesc || "Vinci una partita a livello Difficile in CHAIN TRIANGLE" },
                         { id: 'yinsh_master', icon: '💍', name: (t as any).badgeYinshMaster || "Signore degli Anelli", desc: (t as any).badgeYinshMasterDesc || "Vinci una partita a livello Medio o Difficile in modalità YINSH" },
-                        { id: 'maestro', icon: '🍡', name: (t as any).badgeMaster || "Maestro Dango", desc: (t as any).badgeMasterDesc || "Vinci una partita a livello Dango" },
+                        { id: 'wallgo_v1_master', icon: '🏛️', name: (t as any).badgeWallGoV1Master || "Maestro Wall Go I", desc: (t as any).badgeWallGoV1MasterDesc || "Vinci una partita a Wall Go Classico a livello Maestro" },
+                        { id: 'wallgo_v2_master', icon: '⚡', name: (t as any).badgeWallGoV2Master || "Maestro Wall Go II", desc: (t as any).badgeWallGoV2MasterDesc || "Vinci una partita a Wall Go II a livello Maestro" },
                         { id: 'baduk_extreme', icon: '☯️', name: language === "it" ? "Maestro Divino" : "Divine Master", desc: language === "it" ? "Vinci una partita a livello Estrema in modalità Baduk/Go" : "Win a game on Extreme difficulty in Baduk/Go mode" },
                         {
                             id: 'quarto_hard',

@@ -1,13 +1,12 @@
 import express from "express";
 import path from "path";
-import { google } from "googleapis";
 import cors from "cors";
 import dotenv from "dotenv";
 
 dotenv.config();
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 app.use(cors());
 app.use(express.json());
@@ -22,11 +21,12 @@ app.get("/api/health", (req, res) => {
 const FOLDER_ID = "16-k2jnG7CJAIEHJLYK4Xr2aFAnrjiwau";
 const FILE_NAME = "wallgo_stats.txt";
 
-const getDriveService = () => {
+const getDriveService = async () => {
   if (!process.env.GOOGLE_CLIENT_EMAIL || !process.env.GOOGLE_PRIVATE_KEY) {
     return null;
   }
-  
+
+  const { google } = await import("googleapis");
   const auth = new google.auth.GoogleAuth({
     credentials: {
       client_email: process.env.GOOGLE_CLIENT_EMAIL,
@@ -40,7 +40,7 @@ const getDriveService = () => {
 
 app.get("/api/test-drive", async (req, res) => {
   try {
-    const drive = getDriveService();
+    const drive = await getDriveService();
     if (!drive) {
       return res.status(500).json({ error: "Credentials missing (GOOGLE_CLIENT_EMAIL or GOOGLE_PRIVATE_KEY)" });
     }
@@ -78,7 +78,7 @@ app.post("/api/stats", async (req, res) => {
     return res.status(400).json({ error: "Missing winner/theme or batch data" });
   }
 
-  const drive = getDriveService();
+  const drive = await getDriveService();
   if (!drive) {
     return res.status(500).json({ error: "Google Drive credentials not configured" });
   }
@@ -199,17 +199,30 @@ app.post("/api/stats", async (req, res) => {
 });
 
 async function startServer() {
-  // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {
-    const { createServer: createViteServer } = await import("vite");
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: false,
-      },
-      appType: "spa",
+    const vitePromise = import("vite").then(({ createServer: createViteServer }) =>
+      createViteServer({
+        server: {
+          middlewareMode: true,
+          hmr: false,
+          ws: false,
+        },
+        appType: "spa",
+      })
+    );
+
+    vitePromise.catch((err) => {
+      console.error("Failed to initialize Vite dev server:", err);
     });
-    app.use(vite.middlewares);
+
+    app.use(async (req, res, next) => {
+      try {
+        const vite = await vitePromise;
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
+    });
   } else {
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));

@@ -12,6 +12,7 @@ import {
 } from '../utils/pylosLogic';
 
 export type PylosBoardStyle = 'neon' | 'classic';
+export type PylosViewMode = '3d' | '2d';
 
 interface PylosBoardProps {
   pylosState: PylosState;
@@ -26,6 +27,8 @@ interface PylosBoardProps {
   player2Name: string;
   language: Language;
   boardStyle?: PylosBoardStyle;
+  viewMode?: PylosViewMode;
+  onChangeViewMode?: (mode: PylosViewMode) => void;
 }
 
 const DARK_PALETTE = {
@@ -124,8 +127,39 @@ export const PylosBoard: React.FC<PylosBoardProps> = ({
   player2Name,
   language,
   boardStyle = 'classic',
+  viewMode,
+  onChangeViewMode,
 }) => {
   const isNeon = boardStyle === 'neon';
+  const [internalViewMode, setInternalViewMode] = useState<PylosViewMode>(() => {
+    try {
+      const saved = localStorage.getItem('wallgo_pylos_view_mode');
+      return saved === '3d' ? '3d' : '2d';
+    } catch {
+      return '2d';
+    }
+  });
+  const activeViewMode: PylosViewMode = viewMode ?? internalViewMode;
+  const is2D = activeViewMode === '2d';
+
+  const handleToggleViewMode = () => {
+    const next: PylosViewMode = is2D ? '3d' : '2d';
+    dragCleanupRef.current?.();
+    dragCleanupRef.current = null;
+    dragStateRef.current.active = false;
+    dragStateRef.current.wasDragged = false;
+    setIsDragging3D(false);
+    setHoveredCoord(null);
+    if (onChangeViewMode) {
+      onChangeViewMode(next);
+    } else {
+      setInternalViewMode(next);
+      try {
+        localStorage.setItem('wallgo_pylos_view_mode', next);
+      } catch {}
+    }
+  };
+
   // Orbital 3D camera controls matching the desired starting orientation and inclination
   const [boardYaw, setBoardYaw] = useState<number>(-0.30);
   const [boardPitch, setBoardPitch] = useState<number>(0.70);
@@ -618,7 +652,69 @@ export const PylosBoard: React.FC<PylosBoardProps> = ({
     };
   }, [boardYaw, boardPitch]);
 
-  getPyramidPointRef.current = getPyramid3DPoint;
+  // Orthographic Top-Down 2D Pyramid Geometry (460 x 460 square board)
+  const SVG_2D_SIZE = 460;
+  const CELL_STEP_2D = 88;
+  const SOCKET_RING_R_2D = 40.5;
+  const SOCKET_BOWL_R_2D = 38.2;
+  const LEVEL_RADII_2D: Record<PylosLevel, number> = {
+    0: 37.5,
+    1: 35.0,
+    2: 32.5,
+    3: 30.5,
+  };
+
+  const { slots2DByLevel, allSlots2D, getPyramid2DPoint } = useMemo(() => {
+    const center = SVG_2D_SIZE * 0.5;
+    const point2D = (level: PylosLevel, r: number, c: number) => {
+      const dc = c + level * 0.5 - 1.5;
+      const dr = r + level * 0.5 - 1.5;
+      return {
+        x: center + dc * CELL_STEP_2D,
+        y: center + dr * CELL_STEP_2D,
+        radius: LEVEL_RADII_2D[level],
+      };
+    };
+
+    type PylosSlot2D = {
+      level: PylosLevel;
+      r: number;
+      c: number;
+      x: number;
+      y: number;
+      radius: number;
+    };
+
+    const byLevel: PylosSlot2D[][] = [[], [], [], []];
+    const all: PylosSlot2D[] = [];
+
+    for (let level = 0 as PylosLevel; level <= 3; level = (level + 1) as PylosLevel) {
+      const size = PYLOS_LEVEL_SIZES[level];
+      for (let r = 0; r < size; r++) {
+        for (let c = 0; c < size; c++) {
+          const pt = point2D(level, r, c);
+          const slotObj: PylosSlot2D = {
+            level,
+            r,
+            c,
+            x: pt.x,
+            y: pt.y,
+            radius: pt.radius,
+          };
+          byLevel[level].push(slotObj);
+          all.push(slotObj);
+        }
+      }
+    }
+
+    return {
+      slots2DByLevel: byLevel,
+      allSlots2D: all,
+      getPyramid2DPoint: point2D,
+    };
+  }, []);
+
+  getPyramidPointRef.current = is2D ? getPyramid2DPoint : getPyramid3DPoint;
 
   const SOCKET_RING_RX = 34.2;
   const SOCKET_BOWL_RX = 32.4;
@@ -985,9 +1081,10 @@ export const PylosBoard: React.FC<PylosBoardProps> = ({
         </div>
       </div>
 
-      {/* CENTER: 3D MAHOGANY CARVED BOARD + STACKING WOODEN PYRAMID (Interactive Touch/Mouse 3D Orbit) */}
+      {/* CENTER: 3D ORBITAL PYRAMID / 2D TOP-DOWN ORTHOGRAPHIC PYRAMID */}
       <div
         onPointerDown={(e) => {
+          if (is2D) return;
           if (e.pointerType === 'mouse' && e.button !== 0) return;
 
           dragCleanupRef.current?.();
@@ -1076,13 +1173,695 @@ export const PylosBoard: React.FC<PylosBoardProps> = ({
             dragStateRef.current.wasDragged = false;
           }
         }}
-        style={{ touchAction: 'none' }}
+        style={{ touchAction: is2D ? 'manipulation' : 'none' }}
         className={`relative w-full flex-1 min-h-0 flex ${
           pylosState.winner ? 'items-start pt-1' : 'items-center'
         } justify-center select-none ${
-          isDragging3D ? 'cursor-grabbing' : 'cursor-grab'
+          is2D ? '' : isDragging3D ? 'cursor-grabbing' : 'cursor-grab'
         }`}
       >
+        {/* 2D / 3D View Switch Button */}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            handleToggleViewMode();
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          className={`absolute top-1.5 right-2 z-30 px-3 py-1.5 rounded-xl border font-black text-xs uppercase tracking-wider shadow-[0_4px_18px_rgba(0,0,0,0.65)] flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer whitespace-nowrap ${
+            isNeon
+              ? 'bg-slate-900/95 hover:bg-slate-800 border-yellow-300/70 text-yellow-200'
+              : 'bg-stone-900/95 hover:bg-stone-800 border-amber-400/70 text-amber-300'
+          }`}
+          title={
+            is2D
+              ? language === 'it'
+                ? 'Passa alla vista 3D'
+                : language === 'fr'
+                  ? 'Passer en vue 3D'
+                  : language === 'de'
+                    ? 'Zur 3D-Ansicht wechseln'
+                    : language === 'es'
+                      ? 'Cambiar a vista 3D'
+                      : 'Switch to 3D view'
+              : language === 'it'
+                ? 'Passa alla vista 2D'
+                : language === 'fr'
+                  ? 'Passer en vue 2D'
+                  : language === 'de'
+                    ? 'Zur 2D-Ansicht wechseln'
+                    : language === 'es'
+                      ? 'Cambiar a vista 2D'
+                      : 'Switch to 2D view'
+          }
+        >
+          <span>🔄</span>
+          <span>{is2D ? '3D' : '2D'}</span>
+        </button>
+
+        {is2D ? (
+          <svg
+            ref={boardSvgRef}
+            viewBox={`0 0 ${SVG_2D_SIZE} ${SVG_2D_SIZE}`}
+            className="w-full h-full max-h-full overflow-visible select-none"
+            preserveAspectRatio={pylosState.winner ? 'xMidYMin meet' : 'xMidYMid meet'}
+            onDragStart={(e) => e.preventDefault()}
+          >
+            <defs>
+              <PylosSphereSharedDefs prefix="pylos2d" boardStyle={boardStyle} />
+              <clipPath id="pylos2d-unit-clip">
+                <circle cx={0} cy={0} r={1} />
+              </clipPath>
+              <clipPath id="pylos2d-slab-clip">
+                <rect x={18} y={18} width={424} height={424} rx={28} />
+              </clipPath>
+
+              <filter id="pylos2d-board-shadow" x="-20%" y="-20%" width="140%" height="140%">
+                <feGaussianBlur stdDeviation="5" />
+              </filter>
+              <filter id="pylos2d-tier-shadow" x="-45%" y="-45%" width="190%" height="190%">
+                <feGaussianBlur stdDeviation="3.4" />
+              </filter>
+              <filter id="pylos2d-raisable-glow" x="-60%" y="-60%" width="220%" height="220%">
+                <feGaussianBlur stdDeviation="3.6" />
+              </filter>
+
+              <linearGradient id="pylos2d-wood-top" x1="10%" y1="6%" x2="90%" y2="94%">
+                <stop offset="0%" stopColor="#7a4730" />
+                <stop offset="36%" stopColor="#653621" />
+                <stop offset="72%" stopColor="#4f2716" />
+                <stop offset="100%" stopColor="#391a0e" />
+              </linearGradient>
+
+              <linearGradient id="pylos2d-neon-top" x1="10%" y1="6%" x2="90%" y2="94%">
+                <stop offset="0%" stopColor="#263449" />
+                <stop offset="36%" stopColor="#1e293b" />
+                <stop offset="72%" stopColor="#162032" />
+                <stop offset="100%" stopColor="#0f172a" />
+              </linearGradient>
+
+              <radialGradient id="pylos2d-socket-wood" cx="38%" cy="35%" r="68%">
+                <stop offset="0%" stopColor="#160703" />
+                <stop offset="56%" stopColor="#2e1308" />
+                <stop offset="100%" stopColor="#66321b" />
+              </radialGradient>
+
+              <radialGradient id="pylos2d-socket-neon" cx="38%" cy="35%" r="68%">
+                <stop offset="0%" stopColor="#050914" />
+                <stop offset="56%" stopColor="#111c30" />
+                <stop offset="100%" stopColor="#253652" />
+              </radialGradient>
+
+              <linearGradient id="pylos2d-inlay-wood" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stopColor="#efe2ca" />
+                <stop offset="50%" stopColor="#d8c5a1" />
+                <stop offset="100%" stopColor="#b9a079" />
+              </linearGradient>
+
+              <linearGradient id="pylos2d-inlay-neon" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stopColor="#bae6fd" />
+                <stop offset="50%" stopColor="#60a5fa" />
+                <stop offset="100%" stopColor="#3b82f6" />
+              </linearGradient>
+            </defs>
+
+            {/* Ambient Board Drop Shadow */}
+            <rect
+              x={18}
+              y={26}
+              width={424}
+              height={424}
+              rx={28}
+              fill="rgba(0, 0, 0, 0.56)"
+              filter="url(#pylos2d-board-shadow)"
+              className="pointer-events-none"
+            />
+
+            {/* Flat Top-Down Square Board Slab */}
+            <rect
+              x={18}
+              y={18}
+              width={424}
+              height={424}
+              rx={28}
+              fill={isNeon ? 'url(#pylos2d-neon-top)' : 'url(#pylos2d-wood-top)'}
+              stroke={isNeon ? '#fef08a' : '#965e42'}
+              strokeWidth={isNeon ? 2.2 : 1.8}
+            />
+
+            {/* Carved Inner Perimeter Border */}
+            <rect
+              x={34}
+              y={34}
+              width={392}
+              height={392}
+              rx={18}
+              fill="none"
+              stroke={isNeon ? '#ca8a04' : '#240f06'}
+              strokeOpacity={isNeon ? 0.55 : 0.36}
+              strokeWidth={1.3}
+              className="pointer-events-none"
+            />
+
+            {/* Subtle Wood Grain / Architectural Pyramid Guides */}
+            <g clipPath="url(#pylos2d-slab-clip)" className="pointer-events-none">
+              {!isNeon && (
+                <g stroke="#220d05" strokeOpacity={0.14} strokeWidth={1.2} fill="none">
+                  <path d="M 28 84 Q 230 68 432 86" />
+                  <path d="M 28 164 Q 230 180 432 162" />
+                  <path d="M 28 242 Q 230 228 432 246" />
+                  <path d="M 28 320 Q 230 336 432 318" />
+                  <path d="M 28 396 Q 230 382 432 398" />
+                </g>
+              )}
+              {/* Quiet 4x4 alignment grid lines for reading 2x2 squares & 4-in-a-row lines */}
+              <g
+                stroke={isNeon ? '#60a5fa' : '#e8d5b3'}
+                strokeOpacity={isNeon ? 0.14 : 0.12}
+                strokeWidth={1}
+              >
+                {[98, 186, 274, 362].map((pos) => (
+                  <React.Fragment key={`grid2d-${pos}`}>
+                    <line x1={98} y1={pos} x2={362} y2={pos} />
+                    <line x1={pos} y1={98} x2={pos} y2={362} />
+                  </React.Fragment>
+                ))}
+              </g>
+            </g>
+
+            {/* Level 0 Carved Circular Recessed Sockets (4x4) */}
+            {slots2DByLevel[0].map((slot) => {
+              const coord: PylosCoord = { level: 0, r: slot.r, c: slot.c };
+              const occupant = pylosState.levels[0][slot.r][slot.c];
+              const isHovered = sameCoord(hoveredCoord, coord);
+              const validPlace = occupant === null && isValidPlaceTarget(coord);
+              const isBonus = isTriggeredCell(coord);
+
+              return (
+                <g
+                  key={`socket2d-0-${slot.r}-${slot.c}`}
+                  onClick={() => handleSlotTap(coord)}
+                  onPointerEnter={(e) => {
+                    if (e.pointerType === 'mouse' && renderSlotHoverTarget(coord)) {
+                      setHoveredCoord(coord);
+                    }
+                  }}
+                  onPointerLeave={(e) => {
+                    if (e.pointerType === 'mouse' && sameCoord(hoveredCoord, coord)) {
+                      setHoveredCoord(null);
+                    }
+                  }}
+                  className={renderSlotHoverTarget(coord) ? 'cursor-pointer' : ''}
+                >
+                  {/* Inlaid Bevel Socket Ring */}
+                  <circle
+                    cx={slot.x}
+                    cy={slot.y}
+                    r={SOCKET_RING_R_2D}
+                    fill={isNeon ? 'url(#pylos2d-socket-neon)' : 'url(#pylos2d-socket-wood)'}
+                    stroke={
+                      isBonus
+                        ? '#34d399'
+                        : isHovered && validPlace
+                          ? '#fde047'
+                          : isNeon
+                            ? 'url(#pylos2d-inlay-neon)'
+                            : 'url(#pylos2d-inlay-wood)'
+                    }
+                    strokeWidth={isBonus || (isHovered && validPlace) ? 2.8 : 2.1}
+                  />
+                  {/* Recessed Concave Cavity */}
+                  <circle
+                    cx={slot.x}
+                    cy={slot.y}
+                    r={SOCKET_BOWL_R_2D}
+                    fill={
+                      isHovered && validPlace
+                        ? 'rgba(250, 204, 21, 0.16)'
+                        : isNeon
+                          ? 'url(#pylos2d-socket-neon)'
+                          : 'url(#pylos2d-socket-wood)'
+                    }
+                    stroke={isNeon ? '#050914' : '#120502'}
+                    strokeOpacity={0.78}
+                    strokeWidth={1}
+                  />
+                  {/* Subtle center dimple on empty playable sockets */}
+                  {validPlace && (
+                    <circle
+                      cx={slot.x}
+                      cy={slot.y}
+                      r={isHovered ? 5 : 3.2}
+                      fill={isHovered ? '#fde047' : isNeon ? '#60a5fa' : '#e8d5b3'}
+                      opacity={isHovered ? 0.85 : 0.25}
+                      className="pointer-events-none"
+                    />
+                  )}
+                </g>
+              );
+            })}
+
+            {/* Render All Occupied 2D Spheres Sorted Bottom-to-Top by Pyramid Level (0 -> 3) */}
+            <g>
+              {[...allSlots2D]
+                .filter((slot) => pylosState.levels[slot.level][slot.r][slot.c] !== null)
+                .sort((a, b) => {
+                  const aCoord = { level: a.level, r: a.r, c: a.c };
+                  const bCoord = { level: b.level, r: b.r, c: b.c };
+                  const aSel = sameCoord(selectedRaiseFrom, aCoord) ? 10 : 0;
+                  const bSel = sameCoord(selectedRaiseFrom, bCoord) ? 10 : 0;
+                  const aAnim = activeAnim && sameCoord(activeAnim.to, aCoord) ? 20 : 0;
+                  const bAnim = activeAnim && sameCoord(activeAnim.to, bCoord) ? 20 : 0;
+                  return (a.level + aSel + aAnim) - (b.level + bSel + bAnim) || a.r - b.r || a.c - b.c;
+                })
+                .map((slot) => {
+                  const { level } = slot;
+                  const coord: PylosCoord = { level, r: slot.r, c: slot.c };
+                  const occupant = pylosState.levels[level][slot.r][slot.c]!;
+                  const isSelected = sameCoord(selectedRaiseFrom, coord);
+                  const isHovered = sameCoord(hoveredCoord, coord);
+                  const canRecover = isRecoverable(coord);
+                  const canRaise = occupant === currentPlayerId && isRaisable(coord);
+                  const isRaisableHint = canRaise && !selectedRaiseFrom && !activeAnim;
+                  const isBonus = isTriggeredCell(coord);
+                  const isLast = sameCoord(pylosState.lastMove?.to, coord);
+                  const isWinningApex =
+                    level === 3 &&
+                    pylosState.winner &&
+                    pylosState.winReason === 'apex';
+
+                  const isAnimatingThisTo =
+                    !!activeAnim && sameCoord(activeAnim.to, coord);
+
+                  let drawX = slot.x;
+                  let drawY = slot.y;
+                  let drawRadius = slot.radius;
+                  let sphereOpacity = 1;
+                  let liftExtra = 0;
+
+                  if (isAnimatingThisTo && activeAnim) {
+                    const linear = Math.min(1, Math.max(0, Number.isFinite(activeAnim.progress) ? activeAnim.progress : 0));
+                    if (activeAnim.kind === 'place') {
+                      const eased = 1 - Math.pow(1 - linear, 3);
+                      const scaleBoost = activeAnim.isWinningApex ? 0.65 : 0.36;
+                      drawRadius = slot.radius * (1 + scaleBoost * (1 - eased));
+                      sphereOpacity = 0.55 + 0.45 * eased;
+                      liftExtra = (1 - eased) * 14;
+                    } else if (activeAnim.kind === 'raise' && activeAnim.from) {
+                      const fromPt = getPyramid2DPoint(
+                        activeAnim.from.level,
+                        activeAnim.from.r,
+                        activeAnim.from.c
+                      );
+                      const easeInOut =
+                        linear < 0.5
+                          ? 4 * linear * linear * linear
+                          : 1 - Math.pow(-2 * linear + 2, 3) / 2;
+                      const arcPeak = Math.sin(Math.PI * Math.pow(linear, 0.85));
+                      drawX = fromPt.x + (slot.x - fromPt.x) * easeInOut;
+                      drawY = fromPt.y + (slot.y - fromPt.y) * easeInOut;
+                      const interpR = fromPt.radius + (slot.radius - fromPt.radius) * easeInOut;
+                      drawRadius = interpR * (1 + 0.22 * arcPeak);
+                      liftExtra = arcPeak * 12;
+                    }
+                  } else if (isSelected) {
+                    const safeLift = Number.isFinite(selectLiftProgress) ? Math.min(1, Math.max(0, selectLiftProgress)) : 0;
+                    drawRadius = slot.radius * (1 + 0.11 * safeLift);
+                    liftExtra = 8 * safeLift;
+                  }
+
+                  const tierShadowOffset = 3.5 + level * 2.4 + liftExtra * 0.65;
+                  const tierLabel = level === 1 ? '2' : level === 2 ? '3' : level === 3 ? '★' : null;
+                  const tierTextFill = isNeon
+                    ? '#f8fafc'
+                    : occupant === 1
+                      ? '#4a2e10'
+                      : '#f7e6c9';
+
+                  return (
+                    <g
+                      key={`sphere2d-${level}-${slot.r}-${slot.c}`}
+                      opacity={sphereOpacity}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSlotTap(coord);
+                      }}
+                      onPointerEnter={(e) => {
+                        if (e.pointerType === 'mouse' && renderSlotHoverTarget(coord)) {
+                          setHoveredCoord(coord);
+                        }
+                      }}
+                      onPointerLeave={(e) => {
+                        if (e.pointerType === 'mouse' && sameCoord(hoveredCoord, coord)) {
+                          setHoveredCoord(null);
+                        }
+                      }}
+                      className={renderSlotHoverTarget(coord) ? 'cursor-pointer' : ''}
+                    >
+                      {/* Elevation Drop Shadow (deepens per level so pyramid tiers read clearly in 2D) */}
+                      <circle
+                        cx={drawX + tierShadowOffset * 0.85}
+                        cy={drawY + tierShadowOffset}
+                        r={drawRadius * (level === 0 ? 0.98 : 1.03)}
+                        fill={level === 0 ? 'rgba(0, 0, 0, 0.42)' : 'rgba(0, 0, 0, 0.54)'}
+                        filter="url(#pylos2d-tier-shadow)"
+                        className="pointer-events-none"
+                      />
+
+                      {/* Slow-motion apex converging golden ring */}
+                      {isWinningApex && isAnimatingThisTo && activeAnim && activeAnim.progress < 0.96 && (
+                        <circle
+                          cx={slot.x}
+                          cy={slot.y}
+                          r={slot.radius * (1 + 0.85 * (1 - activeAnim.progress))}
+                          fill="none"
+                          stroke="#fde047"
+                          strokeWidth={2.4}
+                          strokeDasharray="6 4"
+                          strokeOpacity={0.85}
+                          className="pointer-events-none"
+                        />
+                      )}
+
+                      {/* Intermittent Glow Aura for Raisable Spheres */}
+                      {isRaisableHint && (
+                        <g className="pointer-events-none">
+                          <circle
+                            cx={drawX}
+                            cy={drawY}
+                            r={drawRadius + 2.6}
+                            fill="none"
+                            stroke="#fde047"
+                            strokeWidth={4.6}
+                            filter="url(#pylos2d-raisable-glow)"
+                          >
+                            <animate
+                              attributeName="opacity"
+                              values="0.18;0.95;0.18"
+                              dur="1.4s"
+                              repeatCount="indefinite"
+                            />
+                          </circle>
+                          <circle
+                            cx={drawX}
+                            cy={drawY}
+                            r={drawRadius + 2.2}
+                            fill="none"
+                            stroke="#fef08a"
+                            strokeWidth={1.6}
+                          >
+                            <animate
+                              attributeName="opacity"
+                              values="0.15;0.85;0.15"
+                              dur="1.4s"
+                              repeatCount="indefinite"
+                            />
+                          </circle>
+                        </g>
+                      )}
+
+                      {/* Selection / Recoverable / Bonus / Winning Halo */}
+                      {(isSelected || canRecover || isBonus || isWinningApex) && (
+                        <circle
+                          cx={drawX}
+                          cy={drawY}
+                          r={drawRadius + 4.4}
+                          fill="none"
+                          stroke={
+                            isWinningApex
+                              ? '#34d399'
+                              : isSelected
+                                ? '#facc15'
+                                : canRecover
+                                  ? isHovered
+                                    ? '#34d399'
+                                    : '#4ade80'
+                                  : '#fbbf24'
+                          }
+                          strokeWidth={isSelected || isWinningApex ? 3.2 : 2.4}
+                          className="pointer-events-none"
+                        />
+                      )}
+
+                      {/* Shaded Top-Down Sphere */}
+                      <g
+                        transform={`translate(${drawX}, ${drawY}) scale(${drawRadius})`}
+                        clipPath="url(#pylos2d-unit-clip)"
+                      >
+                        <circle
+                          cx={0}
+                          cy={0}
+                          r={1}
+                          fill={occupant === 1 ? 'url(#pylos2d-light)' : 'url(#pylos2d-dark)'}
+                        />
+                        {/* Subtle turned-wood concentric grain rings */}
+                        <g
+                          fill="none"
+                          stroke={
+                            isNeon
+                              ? occupant === 1
+                                ? '#bfdbfe'
+                                : '#fecaca'
+                              : occupant === 1
+                                ? '#876330'
+                                : '#734b38'
+                          }
+                          opacity={isNeon ? 0.08 : occupant === 1 ? 0.15 : 0.12}
+                        >
+                          <circle cx={-0.06} cy={-0.08} r={0.32} strokeWidth={0.022} />
+                          <circle cx={-0.04} cy={-0.05} r={0.58} strokeWidth={0.022} />
+                          <circle cx={0} cy={0} r={0.82} strokeWidth={0.022} />
+                        </g>
+                        <circle
+                          cx={0}
+                          cy={0}
+                          r={1}
+                          fill={occupant === 1 ? 'url(#pylos2d-bounce-light)' : 'url(#pylos2d-bounce-dark)'}
+                        />
+                        <circle
+                          cx={0}
+                          cy={0}
+                          r={1}
+                          fill={occupant === 1 ? 'url(#pylos2d-spec-light)' : 'url(#pylos2d-spec-dark)'}
+                        />
+                        <ellipse
+                          cx={-0.31}
+                          cy={-0.35}
+                          rx={0.13}
+                          ry={0.09}
+                          transform="rotate(-28 -0.31 -0.35)"
+                          fill="#fffcf6"
+                          opacity={occupant === 1 ? 0.44 : 0.56}
+                        />
+                      </g>
+
+                      {/* Elevated Tier Subtle Inner Ring + Crisp Level Indicator (2, 3, ★) */}
+                      {level > 0 && !(canRaise && !selectedRaiseFrom && isHovered) && (
+                        <g className="pointer-events-none">
+                          <circle
+                            cx={drawX}
+                            cy={drawY}
+                            r={drawRadius * 0.78}
+                            fill="none"
+                            stroke={
+                              level === 3
+                                ? '#fde047'
+                                : isNeon
+                                  ? 'rgba(255, 255, 255, 0.34)'
+                                  : occupant === 1
+                                    ? 'rgba(91, 63, 25, 0.32)'
+                                    : 'rgba(247, 230, 201, 0.28)'
+                            }
+                            strokeWidth={level === 3 ? 1.8 : 1.1}
+                            strokeDasharray={level === 2 ? '3 2.5' : undefined}
+                          />
+                          {tierLabel && (
+                            <text
+                              x={drawX}
+                              y={drawY + (level === 3 ? 5.5 : 4.8)}
+                              textAnchor="middle"
+                              fill={level === 3 ? '#fef08a' : tierTextFill}
+                              opacity={level === 3 ? 0.96 : 0.78}
+                              style={{
+                                fontSize: level === 3 ? '16px' : '13px',
+                                fontWeight: 900,
+                                fontVariantNumeric: 'tabular-nums',
+                              }}
+                            >
+                              {tierLabel}
+                            </text>
+                          )}
+                        </g>
+                      )}
+
+                      {/* Outer Edge / Interactive Outline */}
+                      <circle
+                        cx={drawX}
+                        cy={drawY}
+                        r={drawRadius}
+                        fill="none"
+                        stroke={
+                          isSelected
+                            ? '#fef08a'
+                            : canRecover
+                              ? '#86efac'
+                              : isRaisableHint
+                                ? '#fde047'
+                                : isLast && !isAnimatingThisTo
+                                  ? '#38bdf8'
+                                  : level > 0
+                                    ? level === 3
+                                      ? '#fde047'
+                                      : isNeon
+                                        ? 'rgba(255, 255, 255, 0.55)'
+                                        : 'rgba(255, 244, 218, 0.45)'
+                                    : isNeon
+                                      ? occupant === 1
+                                        ? NEON_BLUE_PALETTE.rimStroke
+                                        : NEON_RED_PALETTE.rimStroke
+                                      : occupant === 1
+                                        ? LIGHT_PALETTE.rimStroke
+                                        : DARK_PALETTE.rimStroke
+                        }
+                        strokeOpacity={
+                          isSelected || canRecover || (isLast && !isAnimatingThisTo)
+                            ? 1
+                            : isRaisableHint
+                              ? 0.92
+                              : level > 0
+                                ? 0.8
+                                : isNeon
+                                  ? 0.52
+                                  : 0.4
+                        }
+                        strokeWidth={
+                          isSelected || canRecover || (isLast && !isAnimatingThisTo)
+                            ? 2.4
+                            : isRaisableHint
+                              ? 2.2
+                              : level > 0
+                                ? 1.35
+                                : 0.8
+                        }
+                        className="pointer-events-none"
+                      >
+                        {isRaisableHint && (
+                          <animate
+                            attributeName="stroke-opacity"
+                            values="0.22;1;0.22"
+                            dur="1.4s"
+                            repeatCount="indefinite"
+                          />
+                        )}
+                      </circle>
+
+                      {/* Up-Arrow Affordance on Hover for Raisable Spheres */}
+                      {canRaise && !selectedRaiseFrom && isHovered && (
+                        <text
+                          x={drawX}
+                          y={drawY + 6}
+                          textAnchor="middle"
+                          className="fill-amber-200 font-black text-[18px] pointer-events-none drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]"
+                        >
+                          ▲
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+            </g>
+
+            {/* Interactive Empty Upper-Tier Pockets (Levels 1, 2, 3) & Hover Ghost Spheres */}
+            <g>
+              {allSlots2D.map((slot) => {
+                const { level } = slot;
+                const coord: PylosCoord = { level, r: slot.r, c: slot.c };
+                const occupant = pylosState.levels[level][slot.r][slot.c];
+                if (occupant !== null) return null;
+
+                const validPlace = isValidPlaceTarget(coord);
+                const validRaiseDest = isValidRaiseTarget(coord);
+                const isTargetUpper = level > 0 && (validPlace || validRaiseDest);
+                const isHovered = sameCoord(hoveredCoord, coord);
+                if (!isTargetUpper && !isHovered) return null;
+
+                const ghostFill =
+                  currentPlayerId === 1 ? 'url(#pylos2d-light)' : 'url(#pylos2d-dark)';
+                const targetTierLabel = level === 1 ? '2' : level === 2 ? '3' : '★';
+
+                return (
+                  <g
+                    key={`target2d-${level}-${slot.r}-${slot.c}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleSlotTap(coord);
+                    }}
+                    onPointerEnter={(e) => {
+                      if (e.pointerType === 'mouse' && renderSlotHoverTarget(coord)) {
+                        setHoveredCoord(coord);
+                      }
+                    }}
+                    onPointerLeave={(e) => {
+                      if (e.pointerType === 'mouse' && sameCoord(hoveredCoord, coord)) {
+                        setHoveredCoord(null);
+                      }
+                    }}
+                    className={renderSlotHoverTarget(coord) ? 'cursor-pointer' : ''}
+                  >
+                    {isTargetUpper && (
+                      <g>
+                        {/* Generous invisible hit area for reliable touch tapping */}
+                        <circle cx={slot.x} cy={slot.y} r={28} fill="transparent" />
+                        <circle
+                          cx={slot.x}
+                          cy={slot.y}
+                          r={21}
+                          fill={
+                            validRaiseDest
+                              ? 'rgba(16, 185, 129, 0.30)'
+                              : isHovered
+                                ? 'rgba(250, 204, 21, 0.36)'
+                                : 'rgba(15, 23, 42, 0.62)'
+                          }
+                          stroke={validRaiseDest ? '#34d399' : '#fde047'}
+                          strokeWidth={isHovered || validRaiseDest ? 2.6 : 2}
+                          strokeDasharray={validRaiseDest ? undefined : '5 3.5'}
+                        />
+                        <text
+                          x={slot.x}
+                          y={slot.y + 4.5}
+                          textAnchor="middle"
+                          fill={validRaiseDest ? '#a7f3d0' : '#fef08a'}
+                          className="pointer-events-none"
+                          style={{
+                            fontSize: level === 3 ? '14px' : '12px',
+                            fontWeight: 900,
+                            fontVariantNumeric: 'tabular-nums',
+                          }}
+                        >
+                          {targetTierLabel}
+                        </text>
+                      </g>
+                    )}
+
+                    {isHovered && (validPlace || validRaiseDest) && (
+                      <circle
+                        cx={slot.x}
+                        cy={slot.y}
+                        r={slot.radius}
+                        fill={ghostFill}
+                        opacity={0.58}
+                        stroke={validRaiseDest ? '#34d399' : '#fde047'}
+                        strokeWidth={2}
+                        className="pointer-events-none"
+                      />
+                    )}
+                  </g>
+                );
+              })}
+            </g>
+          </svg>
+        ) : (
         <svg
           ref={boardSvgRef}
           viewBox={`0 ${endGameViewBoxTop} 460 ${activeViewBoxHeight}`}
@@ -1827,6 +2606,7 @@ export const PylosBoard: React.FC<PylosBoardProps> = ({
             })}
           </g>
         </svg>
+        )}
       </div>
 
       {/* BOTTOM: QUARTO-STYLE CARVED WOODEN / NEON RESERVE TRAYS */}

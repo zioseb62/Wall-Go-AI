@@ -83,6 +83,94 @@ export async function loadStorageItemsBatch(keys: string[]): Promise<Record<stri
   return result;
 }
 
+export const PHANTOM_CHAIN_TRIANGLE_BONUS = 50;
+
+export function countChainTriangleGamesFromRecord(record: any): number {
+  if (!record || typeof record !== "object") return 0;
+  let sum = 0;
+  const nested = record.chainTriangleStats;
+  if (nested && typeof nested === "object") {
+    Object.values(nested).forEach((val: any) => {
+      if (typeof val === "object" && val !== null) {
+        sum += (Number(val.wins) || 0) + (Number(val.losses) || 0);
+      } else if (typeof val === "number") {
+        sum += val;
+      }
+    });
+  }
+  ["facile", "normale", "difficile", "estrema", "maestro"].forEach((diff) => {
+    sum += Number(record[`chainTriangleStats.${diff}.wins`]) || 0;
+    sum += Number(record[`chainTriangleStats.${diff}.losses`]) || 0;
+  });
+  const onlineCount = Number(record.onlineMatchesByMode?.chain_triangle) || 0;
+  return Math.max(sum, onlineCount);
+}
+
+export function getMaxLegitimateChainTriangleScore(record: any, fallbackGamesCount: number = 0): number {
+  const gamesFromRecord = countChainTriangleGamesFromRecord(record);
+  const effectiveGames = Math.max(gamesFromRecord, fallbackGamesCount || 0);
+  if (effectiveGames <= 0) return 0;
+
+  const nested = record?.chainTriangleStats;
+  const getDiffWins = (diff: string) =>
+    (Number(nested?.[diff]?.wins) || 0) + (Number(record?.[`chainTriangleStats.${diff}.wins`]) || 0);
+  const getDiffLosses = (diff: string) =>
+    (Number(nested?.[diff]?.losses) || 0) + (Number(record?.[`chainTriangleStats.${diff}.losses`]) || 0);
+
+  const wFacile = getDiffWins("facile");
+  const wNormale = getDiffWins("normale");
+  const wDifficile = getDiffWins("difficile");
+  const wEstrema = getDiffWins("estrema");
+  const wMaestro = getDiffWins("maestro");
+  const totalLosses =
+    getDiffLosses("facile") +
+    getDiffLosses("normale") +
+    getDiffLosses("difficile") +
+    getDiffLosses("estrema") +
+    getDiffLosses("maestro");
+  const detailedTotal = wFacile + wNormale + wDifficile + wEstrema + wMaestro + totalLosses;
+
+  if (detailedTotal > 0 && detailedTotal >= (fallbackGamesCount || 0)) {
+    return Number(
+      (
+        wFacile * 3 +
+        wNormale * 11 +
+        wDifficile * 8 +
+        wEstrema * 16.5 +
+        wMaestro * 26.5 +
+        totalLosses * 1
+      ).toFixed(2)
+    );
+  }
+
+  return Number((effectiveGames * 16.5).toFixed(2));
+}
+
+export function sanitizeChainTriangleScore(
+  rawScore: number | undefined | null,
+  gamesCount: number = 0,
+  record?: any
+): number {
+  const score = Number(rawScore) || 0;
+  if (score <= 0) return 0;
+
+  const effectiveGames = Math.max(gamesCount || 0, countChainTriangleGamesFromRecord(record));
+  if (effectiveGames <= 0) {
+    return 0;
+  }
+
+  if (record?.chainTriangle50Cleaned === true) {
+    return score;
+  }
+
+  const maxLegit = getMaxLegitimateChainTriangleScore(record, effectiveGames);
+  if (score >= PHANTOM_CHAIN_TRIANGLE_BONUS && score > maxLegit) {
+    return Math.max(0, Number((score - PHANTOM_CHAIN_TRIANGLE_BONUS).toFixed(6)));
+  }
+
+  return score;
+}
+
 export function mergePlayerStats(localStats: PlayerStats | null, cloudStats: PlayerStats | null): PlayerStats | null {
   if (!localStats && !cloudStats) return null;
   if (!localStats) return cloudStats;
@@ -102,6 +190,7 @@ export function mergePlayerStats(localStats: PlayerStats | null, cloudStats: Pla
   const diffValues = { normale: 1, difficile: 2, estrema: 3, maestro: 4 };
   [...(cloudStats.badges || []), ...(localStats.badges || [])].forEach((b: any) => {
     const id = typeof b === "string" ? b : b.id;
+    if (!id || id === "maestro") return;
     const diff = typeof b === "string" ? "normale" : (b.difficulty || "normale");
     const existing = mergedBadgesMap.get(id);
     if (!existing) {
@@ -115,6 +204,12 @@ export function mergePlayerStats(localStats: PlayerStats | null, cloudStats: Pla
   });
 
   const baseStats = { ...cloudStats, ...localStats };
+  const mergedCtGames = Math.max(
+    countChainTriangleGamesFromRecord(localStats),
+    countChainTriangleGamesFromRecord(cloudStats)
+  );
+  const cleanLocalCt = sanitizeChainTriangleScore(localStats.totalChainTriangleScore, mergedCtGames, localStats);
+  const cleanCloudCt = sanitizeChainTriangleScore(cloudStats.totalChainTriangleScore, mergedCtGames, cloudStats);
 
   return {
     ...baseStats,
@@ -127,7 +222,7 @@ export function mergePlayerStats(localStats: PlayerStats | null, cloudStats: Pla
     totalDomineeringScore: Math.max(localStats.totalDomineeringScore || 0, cloudStats.totalDomineeringScore || 0),
     totalAbaloneScore: Math.max(localStats.totalAbaloneScore || 0, cloudStats.totalAbaloneScore || 0),
     totalHexScore: Math.max(localStats.totalHexScore || 0, cloudStats.totalHexScore || 0),
-    totalChainTriangleScore: Math.max(localStats.totalChainTriangleScore || 0, cloudStats.totalChainTriangleScore || 0),
+    totalChainTriangleScore: Math.max(cleanLocalCt, cleanCloudCt),
     totalOrbitoScore: Math.max(localStats.totalOrbitoScore || 0, cloudStats.totalOrbitoScore || 0),
     totalPenteScore: Math.max(localStats.totalPenteScore || 0, cloudStats.totalPenteScore || 0),
     totalShobuScore: Math.max(localStats.totalShobuScore || 0, cloudStats.totalShobuScore || 0),

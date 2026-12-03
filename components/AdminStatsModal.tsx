@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { collection, getDocs, doc, setDoc, query, orderBy, limit, deleteDoc } from 'firebase/firestore';
+import { collection, getDocs, doc, setDoc, query, orderBy, limit, deleteDoc, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import { AI_PLAYER_CANDIDATES } from './OnlinePlayerSearchModal';
+import { sanitizeChainTriangleScore, countChainTriangleGamesFromRecord } from '../utils/storage';
 
 interface AdminStatsModalProps {
   onClose: () => void;
@@ -23,6 +24,9 @@ export const isSimulatedPlayerRecord = (data: any, docId?: string): boolean => {
   return false;
 };
 
+export const DEPRECATED_HARD_BADGE_ID = 'maestro';
+export const DEPRECATED_HARD_BADGE_POINTS = 30;
+
 export const BADGE_POINTS: Record<string, number> = {
   'cervellone': 5,
   'dominatore': 10,
@@ -31,7 +35,8 @@ export const BADGE_POINTS: Record<string, number> = {
   'orbito_hard': 20,
   'shobu_master': 15,
   'ponte': 15,
-  'maestro': 30,
+  'wallgo_v1_master': 20,
+  'wallgo_v2_master': 20,
   'fuga_hard': 20,
   'amazons_hard': 20,
   'chain_triangle_medium': 10,
@@ -53,9 +58,12 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
 }) => {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
   const [togglingUnlockRule, setTogglingUnlockRule] = useState(false);
   const [unlockRuleFeedback, setUnlockRuleFeedback] = useState<string | null>(null);
   const [dailyChartData, setDailyChartData] = useState<any[]>([]);
+  const [isActiveUsersModalOpen, setIsActiveUsersModalOpen] = useState(false);
+  const [activeUsersTab, setActiveUsersTab] = useState<'today' | 'all'>('today');
   const [stats, setStats] = useState({
     totalUsers: 0,
     activeToday: 0,
@@ -100,6 +108,8 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
     totalFreeUnlockedGames: 0,
     perGameUnlocks: {} as Record<string, number>,
     mostActiveUserToday: "Nessuno",
+    activeUsersTodayRanking: [] as { userName: string; location: string; gamesPlayedToday: number; totalGames: number; lastActive: string }[],
+    mostActiveUsersAllTime: [] as { userName: string; location: string; gamesPlayedToday: number; totalGames: number; lastActive: string }[],
     testers: [] as { userName: string, location: string, email: string, lastActive: string, isTester?: boolean }[],
     comments: [] as { userName: string, comment: string, lastActive: string }[]
   });
@@ -235,6 +245,7 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
            freeUnlockedModes: Set<string>,
            lastActive: string,
            gamesPlayedToday: number,
+           totalGames: number,
            isToday: boolean,
            email: string,
            location: string,
@@ -255,6 +266,7 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
               freeUnlockedModes: new Set(data.freeUnlockedModes || []),
               lastActive: data.lastActive || data.lastGamePlayedAt || '1970-01-01',
               gamesPlayedToday: 0,
+              totalGames: 0,
               isToday: false,
               email: data.userEmail || '',
               location: data.userLocation || '',
@@ -310,7 +322,8 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
           // The following stats remain per-device to be summed up total
           const sumDiffs = (st: any) => {
              if (!st) return 0;
-             return (st.normale?.wins || 0) + (st.normale?.losses || 0) +
+             return (st.facile?.wins || 0) + (st.facile?.losses || 0) +
+                    (st.normale?.wins || 0) + (st.normale?.losses || 0) +
                     (st.difficile?.wins || 0) + (st.difficile?.losses || 0) +
                     (st.estrema?.wins || 0) + (st.estrema?.losses || 0) +
                     (st.maestro?.wins || 0) + (st.maestro?.losses || 0);
@@ -318,53 +331,44 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
 
           const getFlat = (p: string) => (data[`${p}.wins`] || 0) + (data[`${p}.losses`] || 0);
 
-          if (data.stats) totalDominioGames += sumDiffs(data.stats);
-          else totalDominioGames += getFlat('stats.normale') + getFlat('stats.difficile') + getFlat('stats.estrema') + getFlat('stats.maestro');
+          const devDominio = data.stats ? sumDiffs(data.stats) : getFlat('stats.normale') + getFlat('stats.difficile') + getFlat('stats.estrema') + getFlat('stats.maestro');
+          const devCorsa = data.corsaStats ? sumDiffs(data.corsaStats) : getFlat('corsaStats.normale') + getFlat('corsaStats.difficile') + getFlat('corsaStats.estrema') + getFlat('corsaStats.maestro');
+          const devAmazons = data.amazonsStats ? sumDiffs(data.amazonsStats) : getFlat('amazonsStats.normale') + getFlat('amazonsStats.difficile') + getFlat('amazonsStats.estrema') + getFlat('amazonsStats.maestro');
+          const devDomineering = data.domineeringStats ? sumDiffs(data.domineeringStats) : getFlat('domineeringStats.normale') + getFlat('domineeringStats.difficile') + getFlat('domineeringStats.estrema') + getFlat('domineeringStats.maestro');
+          const devAbalone = data.abaloneStats ? sumDiffs(data.abaloneStats) : getFlat('abaloneStats.normale') + getFlat('abaloneStats.difficile') + getFlat('abaloneStats.estrema') + getFlat('abaloneStats.maestro');
+          const devHex = data.hexStats ? sumDiffs(data.hexStats) : getFlat('hexStats.normale') + getFlat('hexStats.difficile') + getFlat('hexStats.estrema') + getFlat('hexStats.maestro');
+          const devOrbito = data.orbitoStats ? sumDiffs(data.orbitoStats) : getFlat('orbitoStats.normale') + getFlat('orbitoStats.difficile') + getFlat('orbitoStats.estrema') + getFlat('orbitoStats.maestro');
+          const devPente = data.penteStats ? sumDiffs(data.penteStats) : getFlat('penteStats.normale') + getFlat('penteStats.difficile') + getFlat('penteStats.estrema') + getFlat('penteStats.maestro');
+          const devChainTriangle = data.chainTriangleStats ? sumDiffs(data.chainTriangleStats) : getFlat('chainTriangleStats.normale') + getFlat('chainTriangleStats.difficile') + getFlat('chainTriangleStats.estrema') + getFlat('chainTriangleStats.maestro');
+          const devShobu = data.shobuStats ? sumDiffs(data.shobuStats) : getFlat('shobuStats.normale') + getFlat('shobuStats.difficile') + getFlat('shobuStats.estrema') + getFlat('shobuStats.maestro');
+          const devYinsh = data.yinshStats ? sumDiffs(data.yinshStats) : getFlat('yinshStats.normale') + getFlat('yinshStats.difficile') + getFlat('yinshStats.estrema') + getFlat('yinshStats.maestro');
+          const devOnitama = data.onitamaStats ? sumDiffs(data.onitamaStats) : getFlat('onitamaStats.normale') + getFlat('onitamaStats.difficile') + getFlat('onitamaStats.estrema') + getFlat('onitamaStats.maestro');
+          const devBaduk = data.badukStats ? sumDiffs(data.badukStats) : getFlat('badukStats.normale') + getFlat('badukStats.difficile') + getFlat('badukStats.estrema') + getFlat('badukStats.maestro');
+          const devStratego = data.strategoStats ? sumDiffs(data.strategoStats) : getFlat('strategoStats.normale') + getFlat('strategoStats.difficile') + getFlat('strategoStats.estrema') + getFlat('strategoStats.maestro');
+          const devQuarto = data.quartoStats ? sumDiffs(data.quartoStats) : getFlat('quartoStats.facile') + getFlat('quartoStats.normale') + getFlat('quartoStats.difficile') + getFlat('quartoStats.estrema') + getFlat('quartoStats.maestro');
+          const devPylos = data.pylosStats ? sumDiffs(data.pylosStats) : getFlat('pylosStats.facile') + getFlat('pylosStats.normale') + getFlat('pylosStats.difficile') + getFlat('pylosStats.estrema') + getFlat('pylosStats.maestro');
 
-          if (data.corsaStats) totalCorsaGames += sumDiffs(data.corsaStats);
-          else totalCorsaGames += getFlat('corsaStats.normale') + getFlat('corsaStats.difficile') + getFlat('corsaStats.estrema') + getFlat('corsaStats.maestro');
+          totalDominioGames += devDominio;
+          totalCorsaGames += devCorsa;
+          totalAmazonsGames += devAmazons;
+          totalDomineeringGames += devDomineering;
+          totalAbaloneGames += devAbalone;
+          totalHexGames += devHex;
+          totalOrbitoGames += devOrbito;
+          totalPenteGames += devPente;
+          totalChainTriangleGames += devChainTriangle;
+          totalShobuGames += devShobu;
+          totalYinshGames += devYinsh;
+          totalOnitamaGames += devOnitama;
+          totalBadukGames += devBaduk;
+          totalStrategoGames += devStratego;
+          totalQuartoGames += devQuarto;
+          totalPylosGames += devPylos;
 
-          if (data.amazonsStats) totalAmazonsGames += sumDiffs(data.amazonsStats);
-          else totalAmazonsGames += getFlat('amazonsStats.normale') + getFlat('amazonsStats.difficile') + getFlat('amazonsStats.estrema') + getFlat('amazonsStats.maestro');
-
-          if (data.domineeringStats) totalDomineeringGames += sumDiffs(data.domineeringStats);
-          else totalDomineeringGames += getFlat('domineeringStats.normale') + getFlat('domineeringStats.difficile') + getFlat('domineeringStats.estrema') + getFlat('domineeringStats.maestro');
-
-          if (data.abaloneStats) totalAbaloneGames += sumDiffs(data.abaloneStats);
-          else totalAbaloneGames += getFlat('abaloneStats.normale') + getFlat('abaloneStats.difficile') + getFlat('abaloneStats.estrema') + getFlat('abaloneStats.maestro');
-
-          if (data.hexStats) totalHexGames += sumDiffs(data.hexStats);
-          else totalHexGames += getFlat('hexStats.normale') + getFlat('hexStats.difficile') + getFlat('hexStats.estrema') + getFlat('hexStats.maestro');
-
-          if (data.orbitoStats) totalOrbitoGames += sumDiffs(data.orbitoStats);
-          else totalOrbitoGames += getFlat('orbitoStats.normale') + getFlat('orbitoStats.difficile') + getFlat('orbitoStats.estrema') + getFlat('orbitoStats.maestro');
-
-          if (data.penteStats) totalPenteGames += sumDiffs(data.penteStats);
-          else totalPenteGames += getFlat('penteStats.normale') + getFlat('penteStats.difficile') + getFlat('penteStats.estrema') + getFlat('penteStats.maestro');
-
-          if (data.chainTriangleStats) totalChainTriangleGames += sumDiffs(data.chainTriangleStats);
-          else totalChainTriangleGames += getFlat('chainTriangleStats.normale') + getFlat('chainTriangleStats.difficile') + getFlat('chainTriangleStats.estrema') + getFlat('chainTriangleStats.maestro');
-
-          if (data.shobuStats) totalShobuGames += sumDiffs(data.shobuStats);
-          else totalShobuGames += getFlat('shobuStats.normale') + getFlat('shobuStats.difficile') + getFlat('shobuStats.estrema') + getFlat('shobuStats.maestro');
-
-          if (data.yinshStats) totalYinshGames += sumDiffs(data.yinshStats);
-          else totalYinshGames += getFlat('yinshStats.normale') + getFlat('yinshStats.difficile') + getFlat('yinshStats.estrema') + getFlat('yinshStats.maestro');
-
-          if (data.onitamaStats) totalOnitamaGames += sumDiffs(data.onitamaStats);
-          else totalOnitamaGames += getFlat('onitamaStats.normale') + getFlat('onitamaStats.difficile') + getFlat('onitamaStats.estrema') + getFlat('onitamaStats.maestro');
-
-          if (data.badukStats) totalBadukGames += sumDiffs(data.badukStats);
-          else totalBadukGames += getFlat('badukStats.normale') + getFlat('badukStats.difficile') + getFlat('badukStats.estrema') + getFlat('badukStats.maestro');
-
-          if (data.strategoStats) totalStrategoGames += sumDiffs(data.strategoStats);
-          else totalStrategoGames += getFlat('strategoStats.normale') + getFlat('strategoStats.difficile') + getFlat('strategoStats.estrema') + getFlat('strategoStats.maestro');
-
-          if (data.quartoStats) totalQuartoGames += sumDiffs(data.quartoStats);
-          else totalQuartoGames += getFlat('quartoStats.facile') + getFlat('quartoStats.normale') + getFlat('quartoStats.difficile') + getFlat('quartoStats.estrema') + getFlat('quartoStats.maestro');
-
-          if (data.pylosStats) totalPylosGames += sumDiffs(data.pylosStats);
-          else totalPylosGames += getFlat('pylosStats.facile') + getFlat('pylosStats.normale') + getFlat('pylosStats.difficile') + getFlat('pylosStats.estrema') + getFlat('pylosStats.maestro');
+          usr.totalGames +=
+            devDominio + devCorsa + devAmazons + devDomineering + devAbalone + devHex +
+            devOrbito + devPente + devChainTriangle + devShobu + devYinsh + devOnitama +
+            devBaduk + devStratego + devQuarto + devPylos;
           
           if (typeof data.totalOnlineMatches === 'number') totalOnlineMatches += data.totalOnlineMatches;
           if (typeof data.totalOnlineMatchesVsAi === 'number') {
@@ -383,21 +387,43 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
 
           if (data.badges) {
             const bList = Array.isArray(data.badges) ? data.badges : Object.keys(data.badges);
-            bList.forEach((b: any) => uniqueBadges.add(typeof b === 'string' ? b : b.id));
+            bList.forEach((b: any) => {
+              const id = typeof b === 'string' ? b : b.id;
+              if (id && id !== DEPRECATED_HARD_BADGE_ID) uniqueBadges.add(id);
+            });
           }
         });
 
-        // Now finalize totalUsers and totalUnlockedGames from the aggregated map
+        // Now finalize totalUsers, rankings, and totalUnlockedGames from the aggregated map
+        const activeUsersTodayRanking: { userName: string; location: string; gamesPlayedToday: number; totalGames: number; lastActive: string }[] = [];
+        const mostActiveUsersAllTime: { userName: string; location: string; gamesPlayedToday: number; totalGames: number; lastActive: string }[] = [];
+
         userMap.forEach((usr, uName) => {
           if (usr.isTester || (usr.userName || '').toLowerCase().includes('@gmail.com') || (usr.email || '').toLowerCase().includes('@gmail.com')) {
             testers.push({ userName: usr.userName, location: usr.location, email: usr.email, lastActive: usr.lastActive, isTester: usr.isTester });
           }
           totalUsers++;
           if (usr.isToday) activeToday++;
-          
+
+          const displayUserName = (usr.userName || '').trim() || (uName.charAt(0).toUpperCase() + uName.slice(1));
+          const rankEntry = {
+            userName: displayUserName,
+            location: usr.location || '',
+            gamesPlayedToday: usr.gamesPlayedToday,
+            totalGames: usr.totalGames,
+            lastActive: usr.lastActive,
+          };
+
+          if (usr.gamesPlayedToday > 0 || usr.isToday) {
+            activeUsersTodayRanking.push(rankEntry);
+          }
+          if (usr.totalGames > 0 || usr.gamesPlayedToday > 0) {
+            mostActiveUsersAllTime.push(rankEntry);
+          }
+
           if (usr.gamesPlayedToday > maxGamesToday) {
             maxGamesToday = usr.gamesPlayedToday;
-            mostActiveUser = uName.charAt(0).toUpperCase() + uName.slice(1);
+            mostActiveUser = displayUserName;
           }
 
           const extra = Array.from(usr.unlockedModes);
@@ -420,6 +446,19 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
             }
           });
         });
+
+        activeUsersTodayRanking.sort(
+          (a, b) =>
+            b.gamesPlayedToday - a.gamesPlayedToday ||
+            b.totalGames - a.totalGames ||
+            new Date(b.lastActive).getTime() - new Date(a.lastActive).getTime()
+        );
+        mostActiveUsersAllTime.sort(
+          (a, b) =>
+            b.totalGames - a.totalGames ||
+            b.gamesPlayedToday - a.gamesPlayedToday ||
+            new Date(b.lastActive).getTime() - new Date(a.lastActive).getTime()
+        );
 
         totalGamesPlayed = totalDominioGames + totalCorsaGames + totalAmazonsGames + totalDomineeringGames + totalAbaloneGames + totalHexGames + totalOrbitoGames + totalPenteGames + totalChainTriangleGames + totalShobuGames + totalYinshGames + totalOnitamaGames + totalBadukGames + totalStrategoGames + totalQuartoGames + totalPylosGames;
 
@@ -501,7 +540,9 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
           totalUnlockedGames,
           totalFreeUnlockedGames,
           perGameUnlocks,
-          mostActiveUserToday: maxGamesToday > 0 ? `${mostActiveUser} (${maxGamesToday})` : "Nessuno"
+          mostActiveUserToday: maxGamesToday > 0 ? `${mostActiveUser} (${maxGamesToday})` : "Nessuno",
+          activeUsersTodayRanking,
+          mostActiveUsersAllTime,
         });
       } catch (e) {
         console.error("Error fetching admin stats:", e);
@@ -525,9 +566,63 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
         return 0;
       };
 
-      // 1. Fetch all devices
-      const snapshot = await getDocs(collection(db, 'devices'));
+      // 1. Fetch all devices and existing leaderboard snapshot in parallel
+      const [snapshot, oldLeaderboardSnap] = await Promise.all([
+        getDocs(collection(db, 'devices')),
+        getDocs(collection(db, 'leaderboard')),
+      ]);
       
+      const countModeGames = (data: any, statKey: string): number => {
+        const countNested = (obj: any): number => {
+          if (!obj || typeof obj !== 'object') return 0;
+          let sum = 0;
+          Object.values(obj).forEach((val: any) => {
+            if (typeof val === 'object' && val !== null) {
+              sum += (Number(val.wins) || 0) + (Number(val.losses) || 0);
+            } else if (typeof val === 'number') {
+              sum += val;
+            }
+          });
+          return sum;
+        };
+
+        let flatSum = 0;
+        ['facile', 'normale', 'difficile', 'estrema', 'maestro'].forEach((diff) => {
+          flatSum += Number(data?.[`${statKey}.${diff}.wins`]) || 0;
+          flatSum += Number(data?.[`${statKey}.${diff}.losses`]) || 0;
+        });
+
+        const nestedSum = countNested(data?.[statKey]);
+        if (statKey === 'stats') {
+          const legacyPlayerCountSum = countNested({
+            2: data?.[2],
+            3: data?.[3],
+            4: data?.[4],
+          });
+          return Math.max(nestedSum, legacyPlayerCountSum) + flatSum;
+        }
+        return nestedSum + flatSum;
+      };
+
+      type GamesTargetMap = {
+        generale: number;
+        corsa: number;
+        amazons: number;
+        domineering: number;
+        abalone: number;
+        hex: number;
+        chain_triangle: number;
+        pente: number;
+        shobu: number;
+        yinsh: number;
+        onitama: number;
+        orbito: number;
+        baduk: number;
+        stratego: number;
+        quarto: number;
+        pylos: number;
+      };
+
       // 2. Group by userName and find old devices
       const userGroups: Record<string, { 
         totalBaseScore: number, 
@@ -546,6 +641,7 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
         totalStrategoScore: number,
         totalQuartoScore: number,
         totalPylosScore: number,
+        games: GamesTargetMap,
         location: string, 
         lastActive: number, 
         originalName: string,
@@ -554,11 +650,30 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
         freeUnlockedModes: Set<string>
       }> = {};
       
+      const existingLeaderboardGames = new Map<string, { totalGamesOverall: number; totalGamesTarget?: Partial<GamesTargetMap> }>();
+      oldLeaderboardSnap.forEach((d) => {
+        const docData = d.data();
+        const existingOverall = Number(docData.totalGamesOverall) || 0;
+        const existingTarget = (docData.totalGamesTarget && typeof docData.totalGamesTarget === 'object')
+          ? (docData.totalGamesTarget as Partial<GamesTargetMap>)
+          : undefined;
+        if (existingOverall > 0 || existingTarget) {
+          existingLeaderboardGames.set(d.id, {
+            totalGamesOverall: existingOverall,
+            totalGamesTarget: existingTarget,
+          });
+        }
+      });
+
       const nowTime = new Date().getTime();
       const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
       const devicesToDelete: string[] = [];
       const mostRecentDevicePerSlug: Record<string, { id: string, time: number }> = {};
       
+      const deviceCleanupPromises: Promise<void>[] = [];
+      let removedHardBadgeDevicesCount = 0;
+      let cleanedChainTriangleDevicesCount = 0;
+
       snapshot.forEach((deviceDoc) => {
         const data = deviceDoc.data();
         if (isSimulatedPlayerRecord(data, deviceDoc.id)) {
@@ -590,6 +705,24 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
               totalStrategoScore: 0,
               totalQuartoScore: 0,
               totalPylosScore: 0,
+              games: {
+                generale: 0,
+                corsa: 0,
+                amazons: 0,
+                domineering: 0,
+                abalone: 0,
+                hex: 0,
+                chain_triangle: 0,
+                pente: 0,
+                shobu: 0,
+                yinsh: 0,
+                onitama: 0,
+                orbito: 0,
+                baduk: 0,
+                stratego: 0,
+                quarto: 0,
+                pylos: 0,
+              },
               location: data.userLocation || '', 
               lastActive: 0, 
               originalName: uName,
@@ -604,25 +737,97 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
             }
           }
           
-          // Calculate score WITHOUT badges
-          let deviceBadgePoints = 0;
-          const badges = data.badges || {};
-          Object.entries(badges).forEach(([id, bData]: [string, any]) => {
+          // Check & strip deprecated Hard-level 'maestro' badge and deduct its 30 points
+          const rawBadges = data.badges || {};
+          const hasDeprecatedHardBadge = Array.isArray(rawBadges)
+            ? rawBadges.some((b: any) => (typeof b === 'string' ? b : b?.id) === DEPRECATED_HARD_BADGE_ID)
+            : (typeof rawBadges === 'object' && rawBadges !== null && DEPRECATED_HARD_BADGE_ID in rawBadges);
+
+          const rawDocScore = Number(data.totalScore) || 0;
+          let docScore = (uName.toLowerCase() === 'zioseb' && rawDocScore > 2400)
+            ? Number((rawDocScore - 1180.8211157937977).toFixed(6))
+            : rawDocScore;
+
+          // Check & strip phantom +50 Chain Triangle score when 0 games or exceeding max legitimate score
+          const devLocationSlug = data.userLocation
+            ? `${uName.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${String(data.userLocation).toLowerCase().replace(/[^a-z0-9]/g, '_')}`
+            : slug;
+          const existingLbForDev = existingLeaderboardGames.get(devLocationSlug) || existingLeaderboardGames.get(slug);
+          const existingLbCtGames = Number(existingLbForDev?.totalGamesTarget?.chain_triangle) || 0;
+          const devCtGames = Math.max(
+            countModeGames(data, 'chainTriangleStats'),
+            countChainTriangleGamesFromRecord(data),
+            existingLbCtGames
+          );
+          const rawCtScore = Number(data.totalChainTriangleScore) || 0;
+          const cleanCtScore = sanitizeChainTriangleScore(rawCtScore, devCtGames, data);
+          const needsCtScoreCleanup = rawCtScore !== cleanCtScore;
+          if (needsCtScoreCleanup) {
+            cleanedChainTriangleDevicesCount++;
+          }
+
+          if (hasDeprecatedHardBadge || needsCtScoreCleanup) {
+            const safeLastActive = typeof data.lastActive === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(data.lastActive)
+              ? data.lastActive
+              : new Date().toISOString();
+
+            const devicePatch: Record<string, any> = {
+              osVersion: typeof data.osVersion === 'string' ? data.osVersion : 'unknown',
+              model: typeof data.model === 'string' ? data.model : 'unknown',
+              platform: typeof data.platform === 'string' ? data.platform : 'web',
+              lastActive: safeLastActive,
+            };
+
+            if (hasDeprecatedHardBadge) {
+              docScore = Math.max(0, Number((docScore - DEPRECATED_HARD_BADGE_POINTS).toFixed(6)));
+              removedHardBadgeDevicesCount++;
+
+              const cleanedBadgesMap: Record<string, any> = {};
+              if (Array.isArray(rawBadges)) {
+                rawBadges.forEach((b: any) => {
+                  const bId = typeof b === 'string' ? b : b?.id;
+                  if (!bId || bId === DEPRECATED_HARD_BADGE_ID) return;
+                  cleanedBadgesMap[bId] = typeof b === 'object' && b !== null
+                    ? { date: b.date || new Date().toISOString(), difficulty: b.difficulty || 'normale' }
+                    : { date: new Date().toISOString(), difficulty: 'normale' };
+                });
+              } else if (typeof rawBadges === 'object' && rawBadges !== null) {
+                Object.entries(rawBadges).forEach(([id, bData]: [string, any]) => {
+                  if (id === DEPRECATED_HARD_BADGE_ID) return;
+                  cleanedBadgesMap[id] = bData;
+                });
+              }
+
+              devicePatch.totalScore = docScore;
+              devicePatch.badges = cleanedBadgesMap;
+            }
+
+            if (needsCtScoreCleanup) {
+              devicePatch.totalChainTriangleScore = cleanCtScore;
+              devicePatch.chainTriangle50Cleaned = true;
+            }
+
+            deviceCleanupPromises.push(
+              updateDoc(doc(db, 'devices', deviceDoc.id), devicePatch).catch((err) => {
+                console.warn(`Failed cleaning device ${deviceDoc.id}:`, err);
+              })
+            );
+          }
+
+          // Collect remaining valid unique badges and their best difficulty
+          const badgeEntries: [string, any][] = Array.isArray(rawBadges)
+            ? rawBadges.map((b: any) => [typeof b === 'string' ? b : b?.id, b] as [string, any])
+            : Object.entries(rawBadges);
+
+          badgeEntries.forEach(([id, bData]) => {
+            if (!id || id === DEPRECATED_HARD_BADGE_ID) return;
             const bDiff = typeof bData === 'object' && bData !== null ? (bData.difficulty || 'normale') : 'normale';
-            deviceBadgePoints += getPointsForDiff(id, bDiff);
-            
-            // Keep track of all unique badges and their best difficulty
             const currentDiff = userGroups[slug].badges.get(id);
             const diffValues: Record<string, number> = { 'normale': 1, 'difficile': 2, 'estrema': 3, 'maestro': 4 };
             if (!currentDiff || diffValues[bDiff as string] > diffValues[currentDiff as string]) {
               userGroups[slug].badges.set(id, bDiff);
             }
           });
-
-          const rawDocScore = Number(data.totalScore) || 0;
-          const docScore = (uName.toLowerCase() === 'zioseb' && rawDocScore > 2400)
-            ? Number((rawDocScore - 1180.8211157937977).toFixed(6))
-            : rawDocScore;
           
           if (data.unlockedModes && Array.isArray(data.unlockedModes)) {
             data.unlockedModes.forEach((m: string) => userGroups[slug].unlockedModes.add(m));
@@ -639,7 +844,7 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
           userGroups[slug].totalHexScore = Math.max(userGroups[slug].totalHexScore, Number(data.totalHexScore) || 0);
           userGroups[slug].totalOrbitoScore = Math.max(userGroups[slug].totalOrbitoScore, Number(data.totalOrbitoScore) || 0);
           userGroups[slug].totalPenteScore = Math.max(userGroups[slug].totalPenteScore, Number(data.totalPenteScore) || 0);
-          userGroups[slug].totalChainTriangleScore = Math.max(userGroups[slug].totalChainTriangleScore, Number(data.totalChainTriangleScore) || 0);
+          userGroups[slug].totalChainTriangleScore = Math.max(userGroups[slug].totalChainTriangleScore, cleanCtScore);
           userGroups[slug].totalShobuScore = Math.max(userGroups[slug].totalShobuScore, Number(data.totalShobuScore) || 0);
           userGroups[slug].totalYinshScore = Math.max(userGroups[slug].totalYinshScore, Number(data.totalYinshScore) || 0);
           userGroups[slug].totalOnitamaScore = Math.max(userGroups[slug].totalOnitamaScore, Number(data.totalOnitamaScore) || 0);
@@ -647,6 +852,24 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
           userGroups[slug].totalStrategoScore = Math.max(userGroups[slug].totalStrategoScore, Number(data.totalStrategoScore) || 0);
           userGroups[slug].totalQuartoScore = Math.max(userGroups[slug].totalQuartoScore, Number(data.totalQuartoScore) || 0);
           userGroups[slug].totalPylosScore = Math.max(userGroups[slug].totalPylosScore, Number(data.totalPylosScore) || 0);
+
+          const g = userGroups[slug].games;
+          g.generale = Math.max(g.generale, countModeGames(data, 'stats'));
+          g.corsa = Math.max(g.corsa, countModeGames(data, 'corsaStats'));
+          g.amazons = Math.max(g.amazons, countModeGames(data, 'amazonsStats'));
+          g.domineering = Math.max(g.domineering, countModeGames(data, 'domineeringStats'));
+          g.abalone = Math.max(g.abalone, countModeGames(data, 'abaloneStats'));
+          g.hex = Math.max(g.hex, countModeGames(data, 'hexStats'));
+          g.chain_triangle = Math.max(g.chain_triangle, countModeGames(data, 'chainTriangleStats'), Number(data.onlineMatchesByMode?.chain_triangle) || 0);
+          g.pente = Math.max(g.pente, countModeGames(data, 'penteStats'));
+          g.shobu = Math.max(g.shobu, countModeGames(data, 'shobuStats'));
+          g.yinsh = Math.max(g.yinsh, countModeGames(data, 'yinshStats'));
+          g.onitama = Math.max(g.onitama, countModeGames(data, 'onitamaStats'));
+          g.orbito = Math.max(g.orbito, countModeGames(data, 'orbitoStats'));
+          g.baduk = Math.max(g.baduk, countModeGames(data, 'badukStats'));
+          g.stratego = Math.max(g.stratego, countModeGames(data, 'strategoStats'));
+          g.quarto = Math.max(g.quarto, countModeGames(data, 'quartoStats'));
+          g.pylos = Math.max(g.pylos, countModeGames(data, 'pylosStats'));
           
           if (lastActiveTime > userGroups[slug].lastActive) {
             userGroups[slug].lastActive = lastActiveTime;
@@ -657,6 +880,10 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
           }
         }
       });
+
+      if (deviceCleanupPromises.length > 0) {
+        await Promise.all(deviceCleanupPromises);
+      }
 
       // 2.5 Identify old devices to delete
       snapshot.forEach((deviceDoc) => {
@@ -678,7 +905,7 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
       });
 
       // 3. Delete all existing leaderboard entries and old devices (preserving active simulated players)
-      const oldLeaderboardSnap = await getDocs(collection(db, 'leaderboard'));
+
       const nowMs = Date.now();
       const deletePromises = oldLeaderboardSnap.docs
         .filter(d => {
@@ -731,6 +958,67 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
           ? `${info.originalName.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${info.location.toLowerCase().replace(/[^a-z0-9]/g, '_')}`
           : info.originalName.toLowerCase().replace(/[^a-z0-9]/g, '_');
 
+        const existingLb = existingLeaderboardGames.get(targetSlug) || existingLeaderboardGames.get(slug);
+        const existingTarget = existingLb?.totalGamesTarget || {};
+        const totalGamesTarget: GamesTargetMap = {
+          generale: Math.max(info.games.generale, Number(existingTarget.generale) || 0),
+          corsa: Math.max(info.games.corsa, Number(existingTarget.corsa) || 0),
+          amazons: Math.max(info.games.amazons, Number(existingTarget.amazons) || 0),
+          domineering: Math.max(info.games.domineering, Number(existingTarget.domineering) || 0),
+          abalone: Math.max(info.games.abalone, Number(existingTarget.abalone) || 0),
+          hex: Math.max(info.games.hex, Number(existingTarget.hex) || 0),
+          chain_triangle: Math.max(info.games.chain_triangle, Number(existingTarget.chain_triangle) || 0),
+          pente: Math.max(info.games.pente, Number(existingTarget.pente) || 0),
+          shobu: Math.max(info.games.shobu, Number(existingTarget.shobu) || 0),
+          yinsh: Math.max(info.games.yinsh, Number(existingTarget.yinsh) || 0),
+          onitama: Math.max(info.games.onitama, Number(existingTarget.onitama) || 0),
+          orbito: Math.max(info.games.orbito, Number(existingTarget.orbito) || 0),
+          baduk: Math.max(info.games.baduk, Number(existingTarget.baduk) || 0),
+          stratego: Math.max(info.games.stratego, Number(existingTarget.stratego) || 0),
+          quarto: Math.max(info.games.quarto, Number(existingTarget.quarto) || 0),
+          pylos: Math.max(info.games.pylos, Number(existingTarget.pylos) || 0),
+        };
+        const summedGames =
+          totalGamesTarget.generale +
+          totalGamesTarget.corsa +
+          totalGamesTarget.amazons +
+          totalGamesTarget.domineering +
+          totalGamesTarget.abalone +
+          totalGamesTarget.hex +
+          totalGamesTarget.chain_triangle +
+          totalGamesTarget.pente +
+          totalGamesTarget.shobu +
+          totalGamesTarget.yinsh +
+          totalGamesTarget.onitama +
+          totalGamesTarget.orbito +
+          totalGamesTarget.baduk +
+          totalGamesTarget.stratego +
+          totalGamesTarget.quarto +
+          totalGamesTarget.pylos;
+        const totalGamesOverall = Math.max(summedGames, existingLb?.totalGamesOverall || 0);
+
+        const finalChainTriangleScore = totalGamesTarget.chain_triangle > 0 ? info.totalChainTriangleScore : 0;
+        const finalTotalScoreOverall = Math.max(
+          0,
+          finalScore +
+            info.totalFugaScore +
+            info.totalAmazonsScore +
+            info.totalDomineeringScore +
+            info.totalAbaloneScore +
+            info.totalHexScore +
+            info.totalOrbitoScore +
+            info.totalPenteScore +
+            finalChainTriangleScore +
+            info.totalShobuScore +
+            info.totalYinshScore +
+            info.totalOnitamaScore +
+            info.totalBadukScore +
+            info.totalStrategoScore +
+            info.totalQuartoScore +
+            info.totalPylosScore -
+            ptsSpent
+        );
+
         await setDoc(doc(db, 'leaderboard', targetSlug), {
           userName: displayName,
           totalScore: finalScore,
@@ -739,7 +1027,7 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
           totalDomineeringScore: info.totalDomineeringScore,
           totalAbaloneScore: info.totalAbaloneScore,
           totalHexScore: info.totalHexScore,
-          totalChainTriangleScore: info.totalChainTriangleScore,
+          totalChainTriangleScore: finalChainTriangleScore,
           totalOrbitoScore: info.totalOrbitoScore,
           totalPenteScore: info.totalPenteScore,
           totalShobuScore: info.totalShobuScore,
@@ -749,16 +1037,31 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
           totalStrategoScore: info.totalStrategoScore,
           totalQuartoScore: info.totalQuartoScore,
           totalPylosScore: info.totalPylosScore,
-          totalScoreOverall: totalScoreOverall,
+          totalScoreOverall: finalTotalScoreOverall,
+          totalGamesOverall: totalGamesOverall,
+          totalGamesTarget: totalGamesTarget,
           lastActive: info.lastActive ? new Date(info.lastActive).toISOString() : new Date().toISOString()
         }, { merge: true });
         syncedCount++;
       });
       
       await Promise.all(syncPromises);
-      console.log(`Sincronizzazione completata! ${syncedCount} profili aggiornati nella leaderboard.`);
+      const cleanupParts: string[] = [];
+      if (removedHardBadgeDevicesCount > 0) {
+        cleanupParts.push(`rimossi ${removedHardBadgeDevicesCount} vecchi badge Difficile (-${DEPRECATED_HARD_BADGE_POINTS} pts)`);
+      }
+      if (cleanedChainTriangleDevicesCount > 0) {
+        cleanupParts.push(`corretti ${cleanedChainTriangleDevicesCount} punteggi errati Chain Triangle (-50 pts / 0 p.)`);
+      }
+      setSyncFeedback(
+        cleanupParts.length > 0
+          ? `✅ ${syncedCount} profili aggiornati (${cleanupParts.join(', ')}).`
+          : `✅ ${syncedCount} profili aggiornati nella leaderboard.`
+      );
+      console.log(`Sincronizzazione completata! ${syncedCount} profili aggiornati, ${removedHardBadgeDevicesCount} vecchi badge Difficile rimossi, ${cleanedChainTriangleDevicesCount} punteggi Chain Triangle corretti.`);
     } catch (e) {
       console.error("Error syncing leaderboard:", e);
+      setSyncFeedback("❌ Errore durante la sincronizzazione.");
     } finally {
       setSyncing(false);
     }
@@ -864,7 +1167,17 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
                 className="bg-cyan-900/40 border-cyan-500/30"
                 valueColor="text-cyan-400"
               />
-              <StatCard label="Utente più attivo oggi" value={stats.mostActiveUserToday} icon="👑" className="col-span-2" />
+              <StatCard
+                label="Utente più attivo oggi"
+                value={stats.mostActiveUserToday}
+                icon="👑"
+                className="col-span-2"
+                onClick={() => {
+                  setActiveUsersTab('today');
+                  setIsActiveUsersModalOpen(true);
+                }}
+                actionHint="Classifica ▸"
+              />
             </div>
 
             <div className="bg-slate-800/50 rounded-2xl border border-white/5 p-3 mt-4">
@@ -981,12 +1294,142 @@ export const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
                 )}
               </button>
               <p className="text-xs text-slate-400 text-center mt-2">
-                Recupera i punteggi dei giocatori che non hanno ancora aperto la nuova versione.
+                Rimuove eventuali vecchi badge Difficile (-30 pts) e riallinea tutti i punteggi in leaderboard.
               </p>
+              {syncFeedback && (
+                <p className="text-xs font-bold text-emerald-300 text-center mt-2 bg-emerald-950/50 border border-emerald-500/30 rounded-lg py-1.5 px-2.5">
+                  {syncFeedback}
+                </p>
+              )}
             </div>
           </div>
         )}
       </div>
+
+      {isActiveUsersModalOpen && (() => {
+        const list = activeUsersTab === 'today' ? stats.activeUsersTodayRanking : stats.mostActiveUsersAllTime;
+        const formatLastActive = (iso: string) => {
+          if (!iso || iso === '1970-01-01') return '—';
+          const d = new Date(iso);
+          if (Number.isNaN(d.getTime())) return '—';
+          if (activeUsersTab === 'today') {
+            return d.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+          }
+          return d.toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit', year: '2-digit' });
+        };
+
+        return (
+          <div
+            className="fixed inset-0 z-[3100] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setIsActiveUsersModalOpen(false)}
+          >
+            <div
+              className="w-full max-w-md bg-slate-900 rounded-[2rem] p-5 flex flex-col animate-in zoom-in-95 duration-200 shadow-2xl border border-emerald-500/40 max-h-[80vh]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2 mb-4">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-xl">👑</span>
+                  <h3 className="text-lg font-black italic text-emerald-400 uppercase tracking-tight truncate pr-1.5">
+                    Utenti Più Attivi
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsActiveUsersModalOpen(false)}
+                  className="w-8 h-8 shrink-0 bg-slate-800 rounded-full font-black text-white hover:bg-slate-700 transition-colors"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2 p-1 bg-slate-800/80 rounded-xl border border-white/5 mb-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveUsersTab('today')}
+                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-black uppercase tracking-wider transition-colors ${
+                    activeUsersTab === 'today'
+                      ? 'bg-emerald-600 text-white shadow'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Oggi ({stats.activeUsersTodayRanking.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveUsersTab('all')}
+                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-black uppercase tracking-wider transition-colors ${
+                    activeUsersTab === 'all'
+                      ? 'bg-emerald-600 text-white shadow'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Totale ({stats.mostActiveUsersAllTime.length})
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto custom-scrollbar pr-1 space-y-2">
+                {list.length === 0 ? (
+                  <div className="py-10 text-center text-sm text-slate-400 italic">
+                    Nessun utente attivo registrato.
+                  </div>
+                ) : (
+                  list.map((u, idx) => {
+                    const rankBadge = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`;
+                    const primaryCount = activeUsersTab === 'today' ? u.gamesPlayedToday : u.totalGames;
+                    return (
+                      <div
+                        key={`${u.userName}-${idx}`}
+                        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border ${
+                          idx === 0
+                            ? 'bg-emerald-950/40 border-emerald-400/40'
+                            : idx === 1
+                              ? 'bg-slate-800/80 border-slate-600/50'
+                              : idx === 2
+                                ? 'bg-amber-950/25 border-amber-500/30'
+                                : 'bg-slate-800/50 border-white/5'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="w-7 text-center font-black text-sm text-slate-300 shrink-0 tabular-nums">
+                            {rankBadge}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="font-black text-sm text-white truncate">
+                              {u.userName}
+                            </div>
+                            <div className="text-[11px] text-slate-400 truncate">
+                              {u.location ? `${u.location} · ` : ''}
+                              {activeUsersTab === 'today'
+                                ? `Ultimo accesso ${formatLastActive(u.lastActive)}`
+                                : `Ultima attività ${formatLastActive(u.lastActive)}`}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col items-end shrink-0 tabular-nums">
+                          <span className="font-black text-base text-emerald-400 leading-tight">
+                            {primaryCount}
+                          </span>
+                          <span className="text-[10px] font-bold text-slate-400 uppercase">
+                            {activeUsersTab === 'today'
+                              ? primaryCount === 1
+                                ? 'partita oggi'
+                                : 'partite oggi'
+                              : primaryCount === 1
+                                ? 'partita tot'
+                                : 'partite tot'}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };
@@ -997,7 +1440,9 @@ const StatCard = ({
   subValue,
   icon,
   className = "",
-  valueColor = "text-emerald-400"
+  valueColor = "text-emerald-400",
+  onClick,
+  actionHint,
 }: {
   label: string;
   value: string | number;
@@ -1005,25 +1450,44 @@ const StatCard = ({
   icon: string;
   className?: string;
   valueColor?: string;
-}) => (
-  <div className={`p-4 bg-slate-800/50 rounded-2xl border border-white/5 flex flex-col justify-between ${className}`}>
-    <div className="flex justify-between items-start mb-1">
-      <span className="text-sm">{icon}</span>
-      <div className="flex items-baseline gap-1.5 flex-wrap justify-end">
-        <span className={"font-black text-xl " + valueColor}>{value}</span>
-        {subValue && (
-          <span
-            className="text-[11px] sm:text-xs font-bold text-amber-300 bg-amber-400/10 px-1.5 py-0.5 rounded-lg border border-amber-400/20 whitespace-nowrap"
-            title="Di cui partite contro finti giocatori (AI)"
-          >
-            {subValue}
+  onClick?: () => void;
+  actionHint?: string;
+}) => {
+  const Tag = onClick ? 'button' : 'div';
+  return (
+    <Tag
+      {...(onClick ? { type: 'button' as const, onClick } : {})}
+      className={`p-4 bg-slate-800/50 rounded-2xl border border-white/5 flex flex-col justify-between text-left ${
+        onClick
+          ? 'cursor-pointer hover:bg-slate-800/80 hover:border-emerald-400/40 active:scale-[0.99] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400'
+          : ''
+      } ${className}`}
+    >
+      <div className="flex justify-between items-start mb-1 w-full">
+        <span className="text-sm">{icon}</span>
+        <div className="flex items-baseline gap-1.5 flex-wrap justify-end">
+          <span className={"font-black text-xl " + valueColor}>{value}</span>
+          {subValue && (
+            <span
+              className="text-[11px] sm:text-xs font-bold text-amber-300 bg-amber-400/10 px-1.5 py-0.5 rounded-lg border border-amber-400/20 whitespace-nowrap"
+              title="Di cui partite contro finti giocatori (AI)"
+            >
+              {subValue}
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="flex items-center justify-between gap-2 w-full">
+        <span className="font-bold text-slate-400 text-[9px] uppercase tracking-wider">{label}</span>
+        {actionHint && (
+          <span className="font-bold text-emerald-400/90 text-[10px] tracking-wide whitespace-nowrap">
+            {actionHint}
           </span>
         )}
       </div>
-    </div>
-    <span className="font-bold text-slate-400 text-[9px] uppercase tracking-wider">{label}</span>
-  </div>
-);
+    </Tag>
+  );
+};
 
 const MiniStat = ({ label, aiValue, multiValue }: { label: string, aiValue: number, multiValue?: number }) => (
   <div className="flex justify-between items-center bg-slate-800/80 px-2.5 sm:px-3 py-2 rounded-xl border border-white/5 min-w-0 h-10">
