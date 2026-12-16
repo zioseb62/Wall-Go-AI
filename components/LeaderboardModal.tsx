@@ -35,7 +35,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose, lan
   const [myAggregatedScore, setMyAggregatedScore] = useState<number>(currentScore);
   const [myTotalGamesLabel, setMyTotalGamesLabel] = useState<number>(0);
   const [activeTab, setActiveTab] = useState<'leaderboard' | 'stats' | 'badges'>('leaderboard');
-  const [leaderboardMode, setLeaderboardMode] = useState<'dominio' | 'corsa' | 'amazons' | 'domineering' | 'abalone' | 'orbito' | 'hex' | 'pente' | 'chain_triangle' | 'shobu' | 'yinsh' | 'onitama' | 'baduk' | 'stratego' | 'quarto' | 'pylos' | 'generale'>('generale');
+  const [leaderboardMode, setLeaderboardMode] = useState<'dominio' | 'corsa' | 'amazons' | 'domineering' | 'abalone' | 'orbito' | 'hex' | 'pente' | 'chain_triangle' | 'shobu' | 'yinsh' | 'onitama' | 'baduk' | 'stratego' | 'quarto' | 'pylos' | 'thera' | 'encircle' | 'generale'>('generale');
   const statsRef = useRef<PlayerStats | undefined>(stats);
   statsRef.current = stats;
   const t = translations[language];
@@ -88,7 +88,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose, lan
       setConnectionError(false);
       try {
         const currentStats = statsRef.current;
-        const scoreField = leaderboardMode === 'pylos' ? 'totalPylosScore' : (leaderboardMode === 'quarto' ? 'totalQuartoScore' : (leaderboardMode === 'stratego' ? 'totalStrategoScore' : (leaderboardMode === 'baduk' ? 'totalBadukScore' : (leaderboardMode === 'pente' ? 'totalPenteScore' : (leaderboardMode === 'chain_triangle' ? 'totalChainTriangleScore' : (leaderboardMode === 'shobu' ? 'totalShobuScore' : (leaderboardMode === 'yinsh' ? 'totalYinshScore' : (leaderboardMode === 'onitama' ? 'totalOnitamaScore' : (leaderboardMode === 'orbito' ? 'totalOrbitoScore' : (leaderboardMode === 'corsa' ? 'totalFugaScore' : (leaderboardMode === 'amazons' ? 'totalAmazonsScore' : (leaderboardMode === 'domineering' ? 'totalDomineeringScore' : (leaderboardMode === 'abalone' ? 'totalAbaloneScore' : (leaderboardMode === 'hex' ? 'totalHexScore' : (leaderboardMode === 'generale' ? 'totalScoreOverall' : 'totalScore')))))))))))))));
+        const scoreField = leaderboardMode === 'encircle' ? 'totalEncircleScore' : (leaderboardMode === 'thera' ? 'totalTheraScore' : (leaderboardMode === 'pylos' ? 'totalPylosScore' : (leaderboardMode === 'quarto' ? 'totalQuartoScore' : (leaderboardMode === 'stratego' ? 'totalStrategoScore' : (leaderboardMode === 'baduk' ? 'totalBadukScore' : (leaderboardMode === 'pente' ? 'totalPenteScore' : (leaderboardMode === 'chain_triangle' ? 'totalChainTriangleScore' : (leaderboardMode === 'shobu' ? 'totalShobuScore' : (leaderboardMode === 'yinsh' ? 'totalYinshScore' : (leaderboardMode === 'onitama' ? 'totalOnitamaScore' : (leaderboardMode === 'orbito' ? 'totalOrbitoScore' : (leaderboardMode === 'corsa' ? 'totalFugaScore' : (leaderboardMode === 'amazons' ? 'totalAmazonsScore' : (leaderboardMode === 'domineering' ? 'totalDomineeringScore' : (leaderboardMode === 'abalone' ? 'totalAbaloneScore' : (leaderboardMode === 'hex' ? 'totalHexScore' : (leaderboardMode === 'generale' ? 'totalScoreOverall' : 'totalScore')))))))))))))))));
         const q = query(collection(db, 'leaderboard'), orderBy(scoreField, 'desc'), limit(200));
         const snapshot = await runWithRetry(() => getDocs(q));
         if (cancelled) return;
@@ -175,8 +175,12 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose, lan
              actualScore = (currentStats as any)?.totalQuartoScore ?? 0;
           } else if (leaderboardMode === 'pylos') {
              actualScore = (currentStats as any)?.totalPylosScore ?? 0;
+          } else if (leaderboardMode === 'thera') {
+             actualScore = (currentStats as any)?.totalTheraScore ?? 0;
+          } else if (leaderboardMode === 'encircle') {
+             actualScore = (currentStats as any)?.totalEncircleScore ?? 0;
           } else {
-             actualScore = (currentStats?.totalScore || 0) + (currentStats?.totalFugaScore || 0) + (currentStats?.totalAmazonsScore || 0) + (currentStats?.totalDomineeringScore || 0) + ((currentStats as any)?.totalAbaloneScore || 0) + ((currentStats as any)?.totalHexScore || 0) + ((currentStats as any)?.totalOrbitoScore || 0) + ((currentStats as any)?.totalPenteScore || 0) + cleanLocalChainTriangle + ((currentStats as any)?.totalShobuScore || 0) + ((currentStats as any)?.totalYinshScore || 0) + ((currentStats as any)?.totalOnitamaScore || 0) + ((currentStats as any)?.totalBadukScore || 0) + ((currentStats as any)?.totalStrategoScore || 0) + ((currentStats as any)?.totalQuartoScore || 0) + ((currentStats as any)?.totalPylosScore || 0);
+             actualScore = (currentStats?.totalScore || 0) + (currentStats?.totalFugaScore || 0) + (currentStats?.totalAmazonsScore || 0) + (currentStats?.totalDomineeringScore || 0) + ((currentStats as any)?.totalAbaloneScore || 0) + ((currentStats as any)?.totalHexScore || 0) + ((currentStats as any)?.totalOrbitoScore || 0) + ((currentStats as any)?.totalPenteScore || 0) + cleanLocalChainTriangle + ((currentStats as any)?.totalShobuScore || 0) + ((currentStats as any)?.totalYinshScore || 0) + ((currentStats as any)?.totalOnitamaScore || 0) + ((currentStats as any)?.totalBadukScore || 0) + ((currentStats as any)?.totalStrategoScore || 0) + ((currentStats as any)?.totalQuartoScore || 0) + ((currentStats as any)?.totalPylosScore || 0) + ((currentStats as any)?.totalTheraScore || 0) + ((currentStats as any)?.totalEncircleScore || 0);
           }
 
           let matchedEntryIdx = slug ? data.findIndex((e) => e.id === slug) : -1;
@@ -259,9 +263,11 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose, lan
               const strategoG = calcGamesObj(currentStats?.strategoStats);
               const quartoG = calcGamesObj((currentStats as any)?.quartoStats);
               const pylosG = calcGamesObj((currentStats as any)?.pylosStats);
+              const theraG = calcGamesObj((currentStats as any)?.theraStats);
+              const encircleG = calcGamesObj((currentStats as any)?.encircleStats);
 
               if (leaderboardMode === 'generale') {
-                setMyTotalGamesLabel(baseG + corsaG + amazonsG + domineeringG + abaloneG + hexG + chainG + penteG + shobuG + yinshG + onitamaG + orbitoG + badukG + strategoG + quartoG + pylosG);
+                setMyTotalGamesLabel(baseG + corsaG + amazonsG + domineeringG + abaloneG + hexG + chainG + penteG + shobuG + yinshG + onitamaG + orbitoG + badukG + strategoG + quartoG + pylosG + theraG + encircleG);
               } else if (leaderboardMode === 'dominio') {
                 setMyTotalGamesLabel(baseG);
               } else {
@@ -269,7 +275,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose, lan
                   corsa: corsaG, amazons: amazonsG, domineering: domineeringG, abalone: abaloneG,
                   hex: hexG, chain_triangle: chainG, pente: penteG, shobu: shobuG,
                   yinsh: yinshG, onitama: onitamaG, orbito: orbitoG, baduk: badukG,
-                  stratego: strategoG, quarto: quartoG, pylos: pylosG
+                  stratego: strategoG, quarto: quartoG, pylos: pylosG, thera: theraG, encircle: encircleG
                 };
                 setMyTotalGamesLabel(mapMode[leaderboardMode] || 0);
               }
@@ -396,6 +402,8 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose, lan
                 <option value="onitama">🏯 Onitama</option>
                 <option value="baduk">⚫ Baduk / Go</option>
                 <option value="quarto">🧩 Quarto</option>
+                <option value="thera">🏛️ Thera Towers</option>
+                <option value="encircle">⬡ Encircle</option>
                 <option value="pylos">🔺 Pylos</option>
                 <option value="stratego">🚩 Stratego</option>
               </select>
@@ -431,7 +439,11 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose, lan
                           : currentUserName ? currentUserName.toLowerCase().replace(/[^a-z0-9]/g, '_') : '';
                         const isMe = listSlug === entry.id;
                         const scoreFieldItem =
-                          leaderboardMode === "pylos"
+                          leaderboardMode === "encircle"
+                            ? "totalEncircleScore"
+                            : leaderboardMode === "thera"
+                            ? "totalTheraScore"
+                            : leaderboardMode === "pylos"
                             ? "totalPylosScore"
                             : leaderboardMode === "quarto"
                             ? "totalQuartoScore"
@@ -613,6 +625,8 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose, lan
                               stratego_master: 30,
                               quarto_hard: 20,
                               pylos_hard: 20,
+                              thera_hard: 20,
+                              encircle_hard: 20,
                             };
                             let localBadgeSum = 0;
                             stats?.badges?.forEach((b: any) => {
@@ -637,7 +651,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose, lan
                                     </div>
                                     <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-lg p-1.5 flex flex-col items-center justify-center">
                                         <span className="text-[8px] font-black text-emerald-500 uppercase tracking-widest mb-0.5">{language === 'it' ? 'Spesi' : 'Spent'}</span>
-                                        <span className="text-sm font-black text-emerald-400">{Array.from(new Set(stats.unlockedModes || [])).filter(m => !["dominio", "pente", "amazons", "corsa", "domineering", "abalone", "hex", "orbito", "chain_triangle", "yinsh", "baduk", "onitama", "shobu", "quarto", "pylos", "stratego"].includes(m) && !(stats.freeUnlockedModes && stats.freeUnlockedModes.includes(m))).length * 50}</span>
+                                        <span className="text-sm font-black text-emerald-400">{Array.from(new Set(stats.unlockedModes || [])).filter(m => !["dominio", "pente", "amazons", "corsa", "domineering", "abalone", "hex", "orbito", "chain_triangle", "yinsh", "baduk", "onitama", "shobu", "quarto", "pylos", "thera", "encircle", "stratego"].includes(m) && !(stats.freeUnlockedModes && stats.freeUnlockedModes.includes(m))).length * 50}</span>
                                     </div>
                                     <div className="bg-blue-500/10 border border-blue-500/20 rounded-lg p-1.5 flex flex-col items-center justify-center">
                                         <span className="text-[8px] font-black text-blue-500 uppercase tracking-widest mb-0.5">Wall Go</span>
@@ -701,6 +715,14 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose, lan
                         <div className="bg-sky-600/10 border border-sky-600/20 rounded-lg p-1.5 flex flex-col items-center justify-center">
                             <span className="text-[8px] font-black text-sky-400 uppercase tracking-widest mb-0.5">Pylos</span>
                             <span className="text-sm font-black text-sky-300">{((stats as any).totalPylosScore || 0).toFixed(1)}</span>
+                        </div>
+                        <div className="bg-cyan-500/10 border border-cyan-500/20 rounded-lg p-1.5 flex flex-col items-center justify-center">
+                            <span className="text-[8px] font-black text-cyan-400 uppercase tracking-widest mb-0.5">Thera</span>
+                            <span className="text-sm font-black text-cyan-300">{((stats as any).totalTheraScore || 0).toFixed(1)}</span>
+                        </div>
+                        <div className="bg-lime-500/10 border border-lime-500/20 rounded-lg p-1.5 flex flex-col items-center justify-center">
+                            <span className="text-[8px] font-black text-lime-400 uppercase tracking-widest mb-0.5">Encircle</span>
+                            <span className="text-sm font-black text-lime-300">{((stats as any).totalEncircleScore || 0).toFixed(1)}</span>
                         </div>
                         <div className="bg-red-800/10 border border-red-800/20 rounded-lg p-1.5 flex flex-col items-center justify-center">
                             <span className="text-[8px] font-black text-red-500 uppercase tracking-widest mb-0.5">Stratego</span>
@@ -788,6 +810,54 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose, lan
                                         : language === "es"
                                           ? "Gana una partida en dificultad Difícil o superior en Pylos"
                                           : "Win a game on Hard difficulty or higher in Pylos"
+                        },
+                        {
+                            id: 'thera_hard',
+                            icon: '🏛️',
+                            name:
+                                language === "it"
+                                    ? "Maestro Thera"
+                                    : language === "fr"
+                                      ? "Maître Thera"
+                                      : language === "de"
+                                        ? "Thera-Meister"
+                                        : language === "es"
+                                          ? "Maestro Thera"
+                                          : "Thera Master",
+                            desc:
+                                language === "it"
+                                    ? "Vinci una partita a livello Difficile o superiore in Thera Towers"
+                                    : language === "fr"
+                                      ? "Gagnez une partie en difficulté Difficile ou supérieure à Thera Towers"
+                                      : language === "de"
+                                        ? "Gewinne eine Partie Thera Towers auf Schwierigkeitsgrad Schwer oder höher"
+                                        : language === "es"
+                                          ? "Gana una partida en dificultad Difícil o superior en Thera Towers"
+                                          : "Win a game on Hard difficulty or higher in Thera Towers"
+                        },
+                        {
+                            id: 'encircle_hard',
+                            icon: '⬡',
+                            name:
+                                language === "it"
+                                    ? "Generale Encircle"
+                                    : language === "fr"
+                                      ? "Général Encircle"
+                                      : language === "de"
+                                        ? "Encircle-General"
+                                        : language === "es"
+                                          ? "General Encircle"
+                                          : "Encircle General",
+                            desc:
+                                language === "it"
+                                    ? "Vinci una partita a livello Difficile o superiore in Encircle"
+                                    : language === "fr"
+                                      ? "Gagnez une partie en difficulté Difficile ou supérieure à Encircle"
+                                      : language === "de"
+                                        ? "Gewinne eine Partie Encircle auf Schwierigkeitsgrad Schwer oder höher"
+                                        : language === "es"
+                                          ? "Gana una partida en dificultad Difícil o superior en Encircle"
+                                          : "Win a game on Hard difficulty or higher in Encircle"
                         },
                         { id: 'stratego_master', icon: '🚩', name: language === "it" ? "Generale Supremo" : "Supreme General", desc: language === "it" ? "Vinci una partita a livello Difficile o superiore in Stratego" : "Win a game on Hard difficulty or higher in Stratego" }
                     ].map(badge => {

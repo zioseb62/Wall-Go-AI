@@ -74,13 +74,13 @@ self.onmessage = (e) => {
         let shouldSearch = true;
         const stoneCount = currentBoard.stone_count();
 
-        // Only consider passing immediately in response to an opponent pass if we are genuinely in the endgame
-        if (currentBoard.consecutive_passes > 0 && stoneCount >= Math.floor(currentBoard.n * 0.45)) {
+        // Pass immediately in response to an opponent pass when already ahead
+        if (currentBoard.consecutive_passes > 0 && stoneCount >= Math.floor(currentBoard.n * 0.25)) {
             const { black, white } = currentBoard.score();
             const myScore = currentColor === BLACK ? black : white;
             const oppScore = currentColor === BLACK ? white : black;
             
-            if (myScore > oppScore + 1.5) {
+            if (myScore > oppScore) {
                 move = null;
                 shouldSearch = false;
             }

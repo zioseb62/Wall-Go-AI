@@ -3611,5 +3611,320 @@ export const historyData: Record<string, Partial<Record<Language, React.ReactNod
         </div>
       </div>
     )
+  },
+  thera: {
+    it: (
+      <div className="space-y-6">
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <p className="text-sm font-bold text-slate-300 leading-relaxed">
+            <strong className="text-cyan-300">Thera Towers</strong> rende omaggio all'antica isola vulcanica di <strong className="text-white">Thera</strong> (l'odierna Santorini) e a uno dei capolavori assoluti dell'astratto moderno tridimensionale, nato dalla mente del matematico canadese <strong className="text-white">Gordon Hamilton</strong>.
+          </p>
+        </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <h3 className="text-sm font-black text-cyan-400 uppercase mb-3 tracking-wider">Dall'Egeo alla Scacchiera 3D</h3>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-4">
+            <li>
+              <span className="text-white block mb-1">Trent'anni di raffinamento (1985–2016):</span>
+              Ideato nel 1985 come puro gioco astratto da tavolo, pubblicato in legno nel 2004 e poi consacrato a livello mondiale nel 2016 da <strong className="text-white">Roxley Games</strong>, il sistema <strong className="text-cyan-300">Muovi + Costruisci</strong> su griglia 5×5 è diventato un pilastro della strategia contemporanea.
+            </li>
+            <li>
+              <span className="text-white block mb-1">L'architettura cicladica:</span>
+              Le torri bianche sormontate da <strong className="text-blue-300">cupole blu</strong> richiamano i villaggi bianchi aggrappati alla caldera di Thera e gli affreschi dell'antica città minoica di <strong className="text-white">Akrotiri</strong>, risalente al XVII secolo a.C.
+            </li>
+          </ul>
+        </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <h3 className="text-sm font-black text-cyan-400 uppercase mb-3 tracking-wider">Curiosità &amp; Strategia</h3>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-4">
+            <li>
+              <span className="text-white block mb-1">Regole in 30 secondi, profondità infinita:</span>
+              Due costruttori per lato, una sola mossa ortogonale o diagonale e una costruzione adiacente: nessuna cattura, nessun dado, solo pura geometria verticale.
+            </li>
+            <li>
+              <span className="text-white block mb-1">La doppia minaccia e la cupola difensiva:</span>
+              Un singolo livello 3 può essere sigillato con una cupola blu; per forzare la vittoria occorre creare due minacce simultanee di salita dal livello 2 al livello 3 oppure soffocare l'avversario fino a lasciarlo senza mosse legali.
+            </li>
+          </ul>
+        </div>
+      </div>
+    ),
+    en: (
+      <div className="space-y-6">
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <p className="text-sm font-bold text-slate-300 leading-relaxed">
+            <strong className="text-cyan-300">Thera Towers</strong> pays tribute to the ancient volcanic island of <strong className="text-white">Thera</strong> (modern Santorini) and to one of the modern masterpieces of 3D abstract strategy, originally created by Canadian mathematician <strong className="text-white">Gordon Hamilton</strong>.
+          </p>
+        </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <h3 className="text-sm font-black text-cyan-400 uppercase mb-3 tracking-wider">From the Aegean to the 3D Grid</h3>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-4">
+            <li>
+              <span className="text-white block mb-1">Thirty Years of Refinement (1985–2016):</span>
+              First conceived in 1985 as a pure abstract game, released in wood in 2004, and popularized worldwide in 2016 by <strong className="text-white">Roxley Games</strong>, the <strong className="text-cyan-300">Move + Build</strong> loop on a 5×5 grid is widely hailed for its elegance.
+            </li>
+            <li>
+              <span className="text-white block mb-1">Cycladic Inspiration:</span>
+              White marble towers crowned with <strong className="text-blue-300">cobalt blue domes</strong> evoke the cliffside architecture of Thera and the Bronze Age Minoan settlement of <strong className="text-white">Akrotiri</strong>.
+            </li>
+          </ul>
+        </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <h3 className="text-sm font-black text-cyan-400 uppercase mb-3 tracking-wider">Trivia &amp; Strategy</h3>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-4">
+            <li>
+              <span className="text-white block mb-1">30 Seconds to Learn, a Lifetime to Master:</span>
+              Two builders per side, zero luck, zero captures—every square you raise can become your rival's staircase if you misjudge the timing.
+            </li>
+            <li>
+              <span className="text-white block mb-1">Double Threats &amp; Domes:</span>
+              A single Level-3 tower is easy to cap with a blue dome; victory usually comes from creating two simultaneous Level-3 threats or trapping both enemy builders.
+            </li>
+          </ul>
+        </div>
+      </div>
+    ),
+    fr: (
+      <div className="space-y-6">
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <p className="text-sm font-bold text-slate-300 leading-relaxed">
+            <strong className="text-cyan-300">Thera Towers</strong> rend hommage à l'ancienne île volcanique de <strong className="text-white">Théra</strong> (Santorin) et au chef-d'œuvre moderne de stratégie abstraite 3D imaginé par le mathématicien canadien <strong className="text-white">Gordon Hamilton</strong>.
+          </p>
+        </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <h3 className="text-sm font-black text-cyan-400 uppercase mb-3 tracking-wider">De la Mer Égée au Plateau 3D</h3>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-4">
+            <li>
+              <span className="text-white block mb-1">Trente ans de maturation (1985–2016) :</span>
+              Conçu en 1985, édité en bois en 2004 puis popularisé dans le monde entier en 2016 par <strong className="text-white">Roxley Games</strong>, le cycle <strong className="text-cyan-300">Déplacer + Construire</strong> sur 5×5 brille par sa pureté tactique.
+            </li>
+            <li>
+              <span className="text-white block mb-1">Architecture cycladique :</span>
+              Les tours blanches coiffées de <strong className="text-blue-300">dômes bleus</strong> rappellent les falaises de Théra et l'antique cité d'<strong className="text-white">Akrotiri</strong>.
+            </li>
+          </ul>
+        </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <h3 className="text-sm font-black text-cyan-400 uppercase mb-3 tracking-wider">Anecdotes &amp; Stratégie</h3>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-4">
+            <li>
+              <span className="text-white block mb-1">Pure géométrie verticale :</span>
+              Aucun hasard ni capture : chaque niveau bâti peut servir de tremplin à l'adversaire si vous ne contrôlez pas les hauteurs.
+            </li>
+            <li>
+              <span className="text-white block mb-1">Double menace et dôme défensif :</span>
+              Un seul niveau 3 peut être bloqué par un dôme ; la clé consiste à forcer deux menaces simultanées ou à enfermer les bâtisseurs adverses.
+            </li>
+          </ul>
+        </div>
+      </div>
+    ),
+    de: (
+      <div className="space-y-6">
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <p className="text-sm font-bold text-slate-300 leading-relaxed">
+            <strong className="text-cyan-300">Thera Towers</strong> ist eine Hommage an die antike Vulkaninsel <strong className="text-white">Thera</strong> (Santorini) und an das moderne 3D-Strategiemeisterwerk des kanadischen Mathematikers <strong className="text-white">Gordon Hamilton</strong>.
+          </p>
+        </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <h3 className="text-sm font-black text-cyan-400 uppercase mb-3 tracking-wider">Von der Ägäis aufs 3D-Brett</h3>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-4">
+            <li>
+              <span className="text-white block mb-1">Dreißig Jahre Verfeinerung (1985–2016):</span>
+              1985 entworfen, 2004 in Holz erschienen und 2016 durch <strong className="text-white">Roxley Games</strong> weltberühmt geworden, gilt das Prinzip <strong className="text-cyan-300">Ziehen + Bauen</strong> auf 5×5 als Inbegriff eleganter Tiefe.
+            </li>
+            <li>
+              <span className="text-white block mb-1">Kykladen-Architektur:</span>
+              Weiße Türme mit <strong className="text-blue-300">blauen Kuppeln</strong> erinnern an die Kraterdörfer von Thera und die minoische Stadt <strong className="text-white">Akrotiri</strong>.
+            </li>
+          </ul>
+        </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <h3 className="text-sm font-black text-cyan-400 uppercase mb-3 tracking-wider">Kuriositäten &amp; Taktik</h3>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-4">
+            <li>
+              <span className="text-white block mb-1">In 30 Sekunden gelernt:</span>
+              Zwei Baumeister pro Spieler, kein Glück, kein Schlagen – allein vertikale Geometrie und Timing entscheiden.
+            </li>
+            <li>
+              <span className="text-white block mb-1">Doppeldrohung &amp; Kuppel-Blockade:</span>
+              Ein einzelner Level-3-Turm lässt sich mit einer blauen Kuppel versiegeln; der Sieg gelingt meist über zwei gleichzeitige Aufstiegsdrohungen oder das Einschließen des Gegners.
+            </li>
+          </ul>
+        </div>
+      </div>
+    ),
+    es: (
+      <div className="space-y-6">
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <p className="text-sm font-bold text-slate-300 leading-relaxed">
+            <strong className="text-cyan-300">Thera Towers</strong> rinde homenaje a la antigua isla volcánica de <strong className="text-white">Thera</strong> (la actual Santorini) y a una de las obras maestras modernas de la estrategia abstracta 3D creada por el matemático canadiense <strong className="text-white">Gordon Hamilton</strong>.
+          </p>
+        </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <h3 className="text-sm font-black text-cyan-400 uppercase mb-3 tracking-wider">Del Egeo al Tablero 3D</h3>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-4">
+            <li>
+              <span className="text-white block mb-1">Treinta años de evolución (1985–2016):</span>
+              Concebido en 1985, publicado en madera en 2004 y consagrado mundialmente en 2016 por <strong className="text-white">Roxley Games</strong>, el ciclo <strong className="text-cyan-300">Mover + Construir</strong> en 5×5 destaca por su pureza estratégica.
+            </li>
+            <li>
+              <span className="text-white block mb-1">Arquitectura cicládica:</span>
+              Las torres blancas coronadas por <strong className="text-blue-300">cúpulas azules</strong> evocan los acantilados de Thera y la antigua ciudad minoica de <strong className="text-white">Akrotiri</strong>.
+            </li>
+          </ul>
+        </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <h3 className="text-sm font-black text-cyan-400 uppercase mb-3 tracking-wider">Curiosidades y Estrategia</h3>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-4">
+            <li>
+              <span className="text-white block mb-1">Reglas en 30 segundos:</span>
+              Dos constructores por bando, sin azar ni capturas: cada bloque que levantas puede ser usado por tu rival si no controlas la altura.
+            </li>
+            <li>
+              <span className="text-white block mb-1">Doble amenaza y cúpula defensiva:</span>
+              Un único nivel 3 puede sellarse con una cúpula azul; la victoria suele llegar creando dos amenazas simultáneas o dejando sin movimientos al rival.
+            </li>
+          </ul>
+        </div>
+      </div>
+    )
+  },
+  encircle: {
+    it: (
+      <div className="space-y-6">
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <p className="text-sm font-bold text-slate-300 leading-relaxed">
+            <strong className="text-lime-300">Encircle — Hex Army Strategy</strong> è un gioco astratto esagonale senza tabellone fisso, ispirato alla scuola moderna di strategia tattica di <strong className="text-white">John Yianni</strong> (2001): il campo di battaglia nasce e si trasforma a ogni mossa dalle tessere esagonali delle due armate.
+          </p>
+        </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <h3 className="text-sm font-black text-lime-400 uppercase mb-3 tracking-wider">Dottrina Tattica &amp; Unità Speciali</h3>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-4">
+            <li>
+              <span className="text-white block mb-1">La Regola dello Schieramento Unico:</span>
+              Tutte le unità devono restare collegate in un'unica formazione continua. Nessuna mossa può spezzare il fronte in due tronconi separati: questa sola regola genera immobilizzazioni (<em>pinning</em>) e trappole profonde.
+            </li>
+            <li>
+              <span className="text-white block mb-1">Le 3 Unità di Espansione:</span>
+              Oltre a Quartier Generale, Ricognitori, Artiglieria, Commando e Carri Armati, <strong className="text-lime-300">Encircle</strong> include <strong className="text-white">Drone</strong> (copia l'unità adiacente), <strong className="text-white">Elicottero</strong> (sorvola 2 tessere e sbarca oltre le linee) e <strong className="text-white">Gru di Recupero</strong> (solleva e riposiziona unità adiacenti).
+            </li>
+          </ul>
+        </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <h3 className="text-sm font-black text-lime-400 uppercase mb-3 tracking-wider">Consigli da Generale</h3>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-4">
+            <li>
+              <span className="text-white block mb-1">Blocca i Ricognitori avversari:</span>
+              I Ricognitori controllano l'intero perimetro; fissarli con un tuo Ricognitore o un Carro Armato toglie ossigeno all'attacco nemico.
+            </li>
+            <li>
+              <span className="text-white block mb-1">Usa la Gru in difesa del QG:</span>
+              Una Gru accanto al tuo Quartier Generale può evacuarlo di emergenza o spostare l'unità nemica che sta per chiudere l'accerchiamento.
+            </li>
+          </ul>
+        </div>
+      </div>
+    ),
+    en: (
+      <div className="space-y-6">
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <p className="text-sm font-bold text-slate-300 leading-relaxed">
+            <strong className="text-lime-300">Encircle — Hex Army Strategy</strong> is a boardless hexagonal tactics game inspired by the modern abstract design of <strong className="text-white">John Yianni</strong> (2001): the battlefield itself is dynamically shaped by the interlocking hex tiles of both armies.
+          </p>
+        </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <h3 className="text-sm font-black text-lime-400 uppercase mb-3 tracking-wider">Tactical Doctrine &amp; Expansion Units</h3>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-4">
+            <li>
+              <span className="text-white block mb-1">The Single Formation Rule:</span>
+              Every unit on the battlefield must remain linked in one unbroken group. No move may split the formation in two—this single constraint creates deep pinning tactics and tempo battles.
+            </li>
+            <li>
+              <span className="text-white block mb-1">All 3 Special Units Included:</span>
+              Alongside HQ, Recon Scouts, Artillery, Commandos, and Armored Tanks, <strong className="text-lime-300">Encircle</strong> features the <strong className="text-white">Drone</strong> (copies adjacent unit abilities), <strong className="text-white">Helicopter</strong> (flies 2 hexes over the formation and lands), and <strong className="text-white">Recovery Crane</strong> (lifts and relocates adjacent units).
+            </li>
+          </ul>
+        </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <h3 className="text-sm font-black text-lime-400 uppercase mb-3 tracking-wider">General's Tips</h3>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-4">
+            <li>
+              <span className="text-white block mb-1">Pin enemy Recon Scouts early:</span>
+              Recon units dominate the outer perimeter—pinning them down denies your rival flexibility and frees your Artillery and Tanks to close the ring.
+            </li>
+            <li>
+              <span className="text-white block mb-1">Guard your HQ with the Crane:</span>
+              Positioning your Recovery Crane next to your HQ lets you extract your HQ from danger or throw away an incoming siege unit.
+            </li>
+          </ul>
+        </div>
+      </div>
+    ),
+    fr: (
+      <div className="space-y-6">
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <p className="text-sm font-bold text-slate-300 leading-relaxed">
+            <strong className="text-lime-300">Encircle — Hex Army Strategy</strong> est un jeu abstrait hexagonal sans plateau fixe, inspiré par la stratégie moderne de <strong className="text-white">John Yianni</strong> (2001) : le champ de bataille se construit tuile après tuile autour des deux armées.
+          </p>
+        </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <h3 className="text-sm font-black text-lime-400 uppercase mb-3 tracking-wider">Doctrine &amp; Extensions</h3>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-4">
+            <li>
+              <span className="text-white block mb-1">Formation unique :</span>
+              Toutes les unités doivent rester connectées en un seul bloc. Aucun déplacement ne peut scinder le front en deux groupes séparés.
+            </li>
+            <li>
+              <span className="text-white block mb-1">3 unités d'extension incluses :</span>
+              En plus du QG, des Éclaireurs, de l'Artillerie, des Commandos et des Chars, jouez avec le <strong className="text-white">Drone</strong>, l'<strong className="text-white">Hélicoptère</strong> et la <strong className="text-white">Grue de Récupération</strong>.
+            </li>
+          </ul>
+        </div>
+      </div>
+    ),
+    de: (
+      <div className="space-y-6">
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <p className="text-sm font-bold text-slate-300 leading-relaxed">
+            <strong className="text-lime-300">Encircle — Hex Army Strategy</strong> ist ein brettloses Hex-Strategiespiel, inspiriert von <strong className="text-white">John Yianni</strong> (2001): Die sechseckigen Einheiten selbst formen ein dynamisches Schlachtfeld.
+          </p>
+        </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <h3 className="text-sm font-black text-lime-400 uppercase mb-3 tracking-wider">Taktik &amp; Erweiterungen</h3>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-4">
+            <li>
+              <span className="text-white block mb-1">Zusammenhängende Formation:</span>
+              Kein Zug darf die Formation in zwei getrennte Gruppen teilen – genau diese Regel erzeugt tiefgreifende Fesselungs- und Umzingelungstaktiken.
+            </li>
+            <li>
+              <span className="text-white block mb-1">Alle 3 Spezialeinheiten inklusive:</span>
+              Neben HQ, Aufklärer, Artillerie, Kommando und Panzer stehen <strong className="text-white">Drohne</strong>, <strong className="text-white">Helikopter</strong> und <strong className="text-white">Bergekran</strong> bereit.
+            </li>
+          </ul>
+        </div>
+      </div>
+    ),
+    es: (
+      <div className="space-y-6">
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <p className="text-sm font-bold text-slate-300 leading-relaxed">
+            <strong className="text-lime-300">Encircle — Hex Army Strategy</strong> es un juego táctico hexagonal sin tablero fijo, inspirado en el diseño de <strong className="text-white">John Yianni</strong> (2001): el frente de batalla crece con cada ficha hexagonal desplegada.
+          </p>
+        </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-white/5">
+          <h3 className="text-sm font-black text-lime-400 uppercase mb-3 tracking-wider">Doctrina y Expansiones</h3>
+          <ul className="list-disc pl-5 text-sm font-bold text-slate-300 leading-relaxed space-y-4">
+            <li>
+              <span className="text-white block mb-1">Formación única:</span>
+              Todas las unidades deben permanecer conectadas en un solo bloque; ningún movimiento puede dividir el ejército en dos grupos separados.
+            </li>
+            <li>
+              <span className="text-white block mb-1">Las 3 unidades de expansión:</span>
+              Además del Cuartel General, Exploradores, Artillería, Comandos y Tanques, incluye <strong className="text-white">Dron</strong>, <strong className="text-white">Helicóptero</strong> y <strong className="text-white">Grúa de Rescate</strong>.
+            </li>
+          </ul>
+        </div>
+      </div>
+    )
   }
 };

@@ -432,12 +432,14 @@ const Board: React.FC<BoardProps> = ({
   const [hasPanned, setHasPanned] = useState(false);
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
 
-  // Interactive 3D orientation state for Wall Go (gameMode === 'dominio'), Quoridor (gameMode === 'corsa'), Amazons (gameMode === 'amazons'), Domineering (gameMode === 'domineering'), Shobu (gameMode === 'shobu'), and Baduk 9x9 (theme === 'baduk-9')
+  // Interactive 3D orientation state for Wall Go (gameMode === 'dominio'), Quoridor (gameMode === 'corsa'), Amazons (gameMode === 'amazons'), Domineering (gameMode === 'domineering'), Shobu (gameMode === 'shobu'), and Baduk 9x9 (theme === 'baduk-9', which starts in 2D by default)
+  const isBadukGame = gameMode === 'baduk' || theme.startsWith('baduk');
   const isWallGoMode = gameMode === 'dominio' || gameMode === 'corsa' || gameMode === 'amazons' || gameMode === 'domineering' || gameMode === 'shobu' || (gameMode === 'baduk' && theme === 'baduk-9') || theme === 'corsa' || theme.startsWith('amazons') || theme === 'domineering' || theme === 'baduk-9' || theme === 'shobu' || theme === 'shobu-scacchiera' || (!gameMode && !theme.startsWith('baduk') && !theme.startsWith('abalone') && theme !== 'hex' && theme !== 'orbito' && theme !== 'pente');
+  const defaultStartsIn3D = isWallGoMode && !isBadukGame;
   const DEFAULT_WALLGO_TILT_X = 34;
   const DEFAULT_WALLGO_ROTATE_Z = -10;
-  const [wallGoTiltX, setWallGoTiltX] = useState<number>(() => (isWallGoMode ? DEFAULT_WALLGO_TILT_X : 0)); // 0 = flat 2D, >0 = 3D tilt angle in degrees (max 38°)
-  const [wallGoRotateZ, setWallGoRotateZ] = useState<number>(() => (isWallGoMode ? DEFAULT_WALLGO_ROTATE_Z : 0)); // 360-degree azimuth rotation
+  const [wallGoTiltX, setWallGoTiltX] = useState<number>(() => (defaultStartsIn3D ? DEFAULT_WALLGO_TILT_X : 0)); // 0 = flat 2D, >0 = 3D tilt angle in degrees (max 38°)
+  const [wallGoRotateZ, setWallGoRotateZ] = useState<number>(() => (defaultStartsIn3D ? DEFAULT_WALLGO_ROTATE_Z : 0)); // 360-degree azimuth rotation
   const [isDraggingWallGo3D, setIsDraggingWallGo3D] = useState<boolean>(false);
   const wasMatchEndedRef = useRef<boolean>(false);
   const wallGoDragRef = useRef<{
@@ -456,11 +458,11 @@ const Board: React.FC<BoardProps> = ({
   const wasBoardDraggedRef = useRef<boolean>(false);
   const isWallGo3D = isWallGoMode && wallGoTiltX > 1 && !winner && status !== 'ended' && status !== 'scoring';
   useEffect(() => {
-    setWallGoTiltX(isWallGoMode ? DEFAULT_WALLGO_TILT_X : 0);
-    setWallGoRotateZ(isWallGoMode ? DEFAULT_WALLGO_ROTATE_Z : 0);
+    setWallGoTiltX(defaultStartsIn3D ? DEFAULT_WALLGO_TILT_X : 0);
+    setWallGoRotateZ(defaultStartsIn3D ? DEFAULT_WALLGO_ROTATE_Z : 0);
     setIsDraggingWallGo3D(false);
     wallGoDragRef.current.active = false;
-  }, [gameMode, theme, isWallGoMode]);
+  }, [gameMode, theme, defaultStartsIn3D]);
   useEffect(() => {
     const isEnded = Boolean(winner || status === 'ended' || status === 'scoring');
     if (isEnded) {
@@ -471,12 +473,12 @@ const Board: React.FC<BoardProps> = ({
       wallGoDragRef.current.active = false;
     } else if (wasMatchEndedRef.current) {
       wasMatchEndedRef.current = false;
-      if (isWallGoMode) {
+      if (defaultStartsIn3D) {
         setWallGoTiltX(DEFAULT_WALLGO_TILT_X);
         setWallGoRotateZ(DEFAULT_WALLGO_ROTATE_Z);
       }
     }
-  }, [winner, status, isWallGoMode]);
+  }, [winner, status, defaultStartsIn3D]);
   useEffect(() => {
     if (hexZoomCell) {
       setPortalTarget(document.getElementById('bottom-action-buttons') || document.body);

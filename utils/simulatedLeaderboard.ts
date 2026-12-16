@@ -79,6 +79,8 @@ export const insertSimulatedPlayerToLeaderboard = async (params: {
       stratego: "totalStrategoScore",
       quarto: "totalQuartoScore",
       pylos: "totalPylosScore",
+      thera: "totalTheraScore",
+      encircle: "totalEncircleScore",
     };
 
     const targetModeField = modeFieldMap[mode] || "totalScore";
@@ -117,6 +119,8 @@ export const insertSimulatedPlayerToLeaderboard = async (params: {
       totalStrategoScore: mode === "stratego" ? score : (typeof existingData.totalStrategoScore === "number" ? existingData.totalStrategoScore : 0),
       totalQuartoScore: mode === "quarto" ? score : (typeof existingData.totalQuartoScore === "number" ? existingData.totalQuartoScore : 0),
       totalPylosScore: mode === "pylos" ? score : (typeof existingData.totalPylosScore === "number" ? existingData.totalPylosScore : 0),
+      totalTheraScore: mode === "thera" ? score : (typeof existingData.totalTheraScore === "number" ? existingData.totalTheraScore : 0),
+      totalEncircleScore: mode === "encircle" ? score : (typeof existingData.totalEncircleScore === "number" ? existingData.totalEncircleScore : 0),
       totalScoreOverall: finalOverallScore,
       totalGamesOverall: Math.max(existingData.totalGamesOverall || 0, gamesCount),
       totalGamesTarget: {

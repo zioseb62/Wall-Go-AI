@@ -7,12 +7,15 @@ interface DesktopTriviaPanelProps {
   onSelectGame: (game: string) => void;
   historyData: Record<string, Partial<Record<Language, React.ReactNode>>>;
   onOpenPylosRules?: () => void;
+  onOpenTheraRules?: () => void;
+  onOpenEncircleRules?: () => void;
 }
 
 const gameYoutubeLinks: Record<string, string> = {
   dominio: "https://www.youtube.com/results?search_query=the+devils+plan+nine+millions+game",
   baduk: "https://www.youtube.com/results?search_query=how+to+play+go+board+game",
   quarto: "https://www.youtube.com/results?search_query=how+to+play+quarto+board+game",
+  thera: "https://www.youtube.com/results?search_query=how+to+play+santorini+board+game",
   pylos: "https://www.youtube.com/results?search_query=how+to+play+pylos+board+game",
   corsa: "https://www.youtube.com/results?search_query=how+to+play+quoridor+board+game",
   stratego: "https://www.youtube.com/results?search_query=how+to+play+stratego+board+game",
@@ -25,13 +28,16 @@ const gameYoutubeLinks: Record<string, string> = {
   abalone: "https://www.youtube.com/results?search_query=how+to+play+abalone+board+game",
   amazons: "https://www.youtube.com/results?search_query=how+to+play+game+of+the+amazons+board+game",
   chain_triangle: "https://www.youtube.com/results?search_query=how+to+play+trigon+board+game",
-  shobu: "https://www.youtube.com/results?search_query=how+to+play+shobu+board+game"
+  shobu: "https://www.youtube.com/results?search_query=how+to+play+shobu+board+game",
+  encircle: "https://www.youtube.com/results?search_query=how+to+play+hive+board+game"
 };
 
 const gameListMeta: { m: string; n: string; i: string; color: string }[] = [
   { m: "dominio", n: "Wall Go AI", i: "🌐", color: "text-blue-400" },
   { m: "baduk", n: "Baduk / Go", i: "⚫", color: "text-zinc-300" },
   { m: "quarto", n: "Quarto", i: "🧩", color: "text-indigo-400" },
+  { m: "thera", n: "Thera Towers", i: "🏛️", color: "text-cyan-300" },
+  { m: "encircle", n: "Encircle", i: "⬡", color: "text-lime-300" },
   { m: "pylos", n: "Pylos", i: "🔺", color: "text-sky-400" },
   { m: "corsa", n: "Quoridor", i: "🏁", color: "text-orange-400" },
   { m: "stratego", n: "Stratego", i: "🚩", color: "text-amber-400" },
@@ -52,7 +58,9 @@ export const DesktopTriviaPanel: React.FC<DesktopTriviaPanelProps> = ({
   selectedGame,
   onSelectGame,
   historyData,
-  onOpenPylosRules
+  onOpenPylosRules,
+  onOpenTheraRules,
+  onOpenEncircleRules
 }) => {
   const activeMeta = gameListMeta.find((g) => g.m === selectedGame) || gameListMeta[0];
   const ytUrl = gameYoutubeLinks[selectedGame] || gameYoutubeLinks.dominio;
@@ -159,6 +167,22 @@ export const DesktopTriviaPanel: React.FC<DesktopTriviaPanelProps> = ({
             <button
               onClick={onOpenPylosRules}
               className="px-2.5 py-1 rounded-lg bg-sky-600/30 hover:bg-sky-600/50 border border-sky-400/40 text-sky-200 text-[10px] font-black uppercase tracking-wider shrink-0 transition-colors cursor-pointer"
+            >
+              ❓ {language === "it" ? "Regole" : language === "fr" ? "Règles" : language === "de" ? "Regeln" : language === "es" ? "Reglas" : "Rules"}
+            </button>
+          )}
+          {selectedGame === "thera" && onOpenTheraRules && (
+            <button
+              onClick={onOpenTheraRules}
+              className="px-2.5 py-1 rounded-lg bg-cyan-600/30 hover:bg-cyan-600/50 border border-cyan-400/40 text-cyan-200 text-[10px] font-black uppercase tracking-wider shrink-0 transition-colors cursor-pointer"
+            >
+              ❓ {language === "it" ? "Regole" : language === "fr" ? "Règles" : language === "de" ? "Regeln" : language === "es" ? "Reglas" : "Rules"}
+            </button>
+          )}
+          {selectedGame === "encircle" && onOpenEncircleRules && (
+            <button
+              onClick={onOpenEncircleRules}
+              className="px-2.5 py-1 rounded-lg bg-lime-600/30 hover:bg-lime-600/50 border border-lime-400/40 text-lime-200 text-[10px] font-black uppercase tracking-wider shrink-0 transition-colors cursor-pointer"
             >
               ❓ {language === "it" ? "Regole" : language === "fr" ? "Règles" : language === "de" ? "Regeln" : language === "es" ? "Reglas" : "Rules"}
             </button>

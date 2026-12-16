@@ -172,3 +172,118 @@ body {
 .anim-icon-abalone { display: inline-block; animation: iconAbaloneRoll 2.5s ease-in-out infinite; }
 .anim-icon-onitama { display: inline-block; animation: iconOnitamaSpirit 2.7s ease-in-out infinite; }
 
+/* Thera Towers Articulated Builder Character Idle & Emotion Animations */
+@keyframes theraBuilderBreathe {
+  0%, 100% { transform: translateY(0px) scaleY(1); }
+  50% { transform: translateY(-0.9px) scaleY(1.015); }
+}
+
+@keyframes theraBuilderReady {
+  0%, 100% { transform: translateY(0px) rotate(0deg); }
+  50% { transform: translateY(-2.4px) rotate(-2.2deg); }
+}
+
+@keyframes theraHammerIdle {
+  0%, 100% { transform: rotate(0deg); }
+  45% { transform: rotate(-6deg); }
+  75% { transform: rotate(2.5deg); }
+}
+
+@keyframes theraVictoryCheer {
+  0%, 100% { transform: translateY(0px); }
+  45% { transform: translateY(-5.5px); }
+}
+
+.thera-char-idle-torso {
+  animation: theraBuilderBreathe 2.6s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+.thera-char-ready-torso {
+  animation: theraBuilderReady 0.85s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+.thera-char-idle-hammer {
+  animation: theraHammerIdle 2.9s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 20% 25%;
+}
+
+.thera-char-victory {
+  animation: theraVictoryCheer 0.72s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+/* Thera Towers Valid Move Cell Flashing Flow / Glow Effect */
+@keyframes theraMoveGlowPulse {
+  0%, 100% {
+    opacity: 0.42;
+    filter: drop-shadow(0 0 3px rgba(52, 211, 153, 0.55));
+  }
+  50% {
+    opacity: 1;
+    filter: drop-shadow(0 0 12px rgba(110, 231, 183, 0.98));
+  }
+}
+
+@keyframes theraMoveGlowWinPulse {
+  0%, 100% {
+    opacity: 0.48;
+    filter: drop-shadow(0 0 4px rgba(250, 204, 21, 0.6));
+  }
+  50% {
+    opacity: 1;
+    filter: drop-shadow(0 0 14px rgba(253, 224, 71, 1));
+  }
+}
+
+@keyframes theraMoveFlowDash {
+  0% {
+    stroke-dashoffset: 32;
+    opacity: 0.65;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0.65;
+  }
+}
+
+@keyframes theraMoveBeaconRing {
+  0% {
+    transform: scale(0.72);
+    opacity: 0.95;
+  }
+  70% {
+    transform: scale(1.26);
+    opacity: 0.25;
+  }
+  100% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+}
+
+.thera-move-glow {
+  animation: theraMoveGlowPulse 1.05s ease-in-out infinite;
+}
+
+.thera-move-glow-win {
+  animation: theraMoveGlowWinPulse 0.92s ease-in-out infinite;
+}
+
+.thera-move-flow-stroke {
+  animation: theraMoveFlowDash 0.95s linear infinite;
+}
+
+.thera-move-beacon {
+  animation: theraMoveBeaconRing 1.15s ease-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}

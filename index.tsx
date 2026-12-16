@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { Capacitor } from '@capacitor/core';
 import App from './App';
 import './index.css';
+import { initPWAUpdater } from './utils/pwaUpdater';
 
 class ErrorBoundary extends React.Component<{children: React.ReactNode}, {hasError: boolean, error: any}> {
   constructor(props: {children: React.ReactNode}) {
@@ -63,10 +64,8 @@ if (typeof window !== 'undefined') {
       }
     };
     cleanupNativeSW();
-  } else if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
-    });
+  } else {
+    initPWAUpdater();
   }
 }
 

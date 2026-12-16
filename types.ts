@@ -2,9 +2,9 @@
 export type PlayerId = 1 | 2 | 3 | 4;
 export type Difficulty = 'facile' | 'normale' | 'difficile' | 'estrema' | 'maestro';
 export type Language = 'en' | 'fr' | 'de' | 'it' | 'es';
-export type BoardTheme = 'neon' | 'islands' | 'desert' | 'hourglass' | 'bridge' | 'hammer' | 'arena' | 'corsa' | 'amazons-8' | 'amazons-10' | 'amazons-6' | 'domineering' | 'abalone' | 'abalone-daisy' | 'abalone-dutch' | 'abalone-domination' | 'abalone-infiltration' | 'abalone-wall' | 'hex' | 'orbito' | 'pente' | 'chain_triangle' | 'shobu' | 'shobu-scacchiera' | 'yinsh' | 'onitama-dark' | 'onitama-light' | 'baduk-9' | 'baduk-13' | 'baduk-19' | 'stratego-classic' | 'stratego-dark' | 'quarto' | 'pylos';
+export type BoardTheme = 'neon' | 'islands' | 'desert' | 'hourglass' | 'bridge' | 'hammer' | 'arena' | 'corsa' | 'amazons-8' | 'amazons-10' | 'amazons-6' | 'domineering' | 'abalone' | 'abalone-daisy' | 'abalone-dutch' | 'abalone-domination' | 'abalone-infiltration' | 'abalone-wall' | 'hex' | 'orbito' | 'pente' | 'chain_triangle' | 'shobu' | 'shobu-scacchiera' | 'yinsh' | 'onitama-dark' | 'onitama-light' | 'baduk-9' | 'baduk-13' | 'baduk-19' | 'stratego-classic' | 'stratego-dark' | 'quarto' | 'pylos' | 'thera' | 'encircle';
 export type StartingPlayerPreference = 'human' | 'ai' | 'random';
-export type GameMode = 'dominio' | 'corsa' | 'amazons' | 'domineering' | 'abalone' | 'hex' | 'orbito' | 'pente' | 'chain_triangle' | 'shobu' | 'yinsh' | 'onitama' | 'baduk' | 'stratego' | 'quarto' | 'pylos';
+export type GameMode = 'dominio' | 'corsa' | 'amazons' | 'domineering' | 'abalone' | 'hex' | 'orbito' | 'pente' | 'chain_triangle' | 'shobu' | 'yinsh' | 'onitama' | 'baduk' | 'stratego' | 'quarto' | 'pylos' | 'thera' | 'encircle';
 
 export type WallGoVersion = 'v1' | 'v2';
 export type WallGoV2WallbreakerMode = 'multiplayer' | 'always';
@@ -88,6 +88,8 @@ export interface PlayerStats {
   totalStrategoScore?: number;
   totalQuartoScore?: number;
   totalPylosScore?: number;
+  totalTheraScore?: number;
+  totalEncircleScore?: number;
   yinshStats?: any;
   shobuStats?: any;
   onitamaStats?: any;
@@ -95,6 +97,8 @@ export interface PlayerStats {
   strategoStats?: any;
   quartoStats?: any;
   pylosStats?: any;
+  theraStats?: any;
+  encircleStats?: any;
   unlockedModes?: GameMode[];
   freeUnlockedModes?: GameMode[];
   lastGamePlayedAt?: string;
@@ -158,9 +162,17 @@ export interface YinshState {
   lastMove?: { from: YinshPoint; to: YinshPoint; timestamp: number };
 }
 
+export interface BadukMoveRecord {
+  color: 'B' | 'W';
+  r: number | null;
+  c: number | null;
+}
+
 export interface GameState {
   quartoState?: import('./utils/quartoLogic').QuartoState;
   pylosState?: import('./utils/pylosLogic').PylosState;
+  theraState?: import('./utils/theraLogic').TheraState;
+  encircleState?: import('./utils/encircleLogic').EncircleState;
   onitamaState?: OnitamaState;
   yinshState?: YinshState;
   shobuState?: {
@@ -208,6 +220,7 @@ export interface GameState {
   consecutivePasses: number;
   badukKoPoint?: Point | null;
   badukDeadStones?: string[];
+  badukMoves?: BadukMoveRecord[];
   lastPlacedPiece?: { r: number; c: number; playerId: PlayerId } | null;
   lastMoveByPlayer?: Record<number, Point>;
   boardTheme: BoardTheme;

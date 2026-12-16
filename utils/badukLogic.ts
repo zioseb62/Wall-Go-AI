@@ -487,14 +487,23 @@ export const getBestBadukMoveForAI = (gameState: GameState, playerId: number, di
     const oppPlayerId = gameState.players[oppIndex].id;
     let isLosing = false;
 
-    if (gameState.consecutivePasses > 0 && totalStones >= Math.floor(size * size * 0.45)) {
+    if (gameState.consecutivePasses > 0 && totalStones >= Math.floor(size * size * 0.25)) {
         const starterIdx = gameState.startingPlayerIndex || 0;
-        const myScore = (terrScores[playerId as PlayerId] || 0) + gameState.players[myIndex].positions.length + (playerId !== gameState.players[starterIdx].id ? 7.5 : 0);
-        const oppScore = (terrScores[oppPlayerId as PlayerId] || 0) + gameState.players[oppIndex].positions.length + (oppPlayerId !== gameState.players[starterIdx].id ? 7.5 : 0);
-        if (myScore > oppScore + 1.5 && myGroupsInAtari.length === 0 && oppGroupsInAtari.length === 0) {
-            return null; // The human passed in the endgame and we are clearly winning, pass to end the game!
+        const starterId = gameState.players[starterIdx].id;
+        const myScore = (terrScores[playerId as PlayerId] || 0) + gameState.players[myIndex].positions.length + (playerId !== starterId ? 7.5 : 0);
+        const oppScore = (terrScores[oppPlayerId as PlayerId] || 0) + gameState.players[oppIndex].positions.length + (oppPlayerId !== starterId ? 7.5 : 0);
+
+        const autoDead = detectInitialBadukDeadStones(gameState.players, size, theme);
+        const finalTerr = calculateTerritory(gameState.walls, gameState.players, theme, autoDead);
+        const myAlive = gameState.players[myIndex].positions.filter(pos => !autoDead.includes(`${pos.r},${pos.c}`)).length;
+        const oppAlive = gameState.players[oppIndex].positions.filter(pos => !autoDead.includes(`${pos.r},${pos.c}`)).length;
+        const myFinalScore = (finalTerr.scores[playerId as PlayerId] || 0) + myAlive + (playerId !== starterId ? 7.5 : 0);
+        const oppFinalScore = (finalTerr.scores[oppPlayerId as PlayerId] || 0) + oppAlive + (oppPlayerId !== starterId ? 7.5 : 0);
+
+        if (myScore > oppScore && myFinalScore > oppFinalScore) {
+            return null; // The human passed and we are winning both live and after dead-stone scoring: pass to win!
         }
-        isLosing = myScore < oppScore;
+        isLosing = myFinalScore < oppFinalScore;
     }
 
     for (let r=0; r<size; r++) {

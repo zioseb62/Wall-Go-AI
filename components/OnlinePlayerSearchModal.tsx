@@ -183,6 +183,20 @@ export const getGameModeLabel = (mode: GameMode, lang: Language): string => {
       fr: "Pylos",
       de: "Pylos",
     },
+    thera: {
+      it: "Thera Towers",
+      en: "Thera Towers",
+      es: "Thera Towers",
+      fr: "Thera Towers",
+      de: "Thera Towers",
+    },
+    encircle: {
+      it: "Encircle",
+      en: "Encircle",
+      es: "Encircle",
+      fr: "Encircle",
+      de: "Encircle",
+    },
   };
   return map[mode]?.[lang] || map[mode]?.["en"] || mode;
 };
@@ -550,6 +564,8 @@ export const OnlinePlayerSearchModal: React.FC<OnlinePlayerSearchModalProps> = (
     { id: "baduk_13", mode: "baduk" as GameMode, theme: "baduk-13" as BoardTheme, label: "Baduk / Go (13x13)", icon: "⚫" },
     { id: "baduk_19", mode: "baduk" as GameMode, theme: "baduk-19" as BoardTheme, label: "Baduk / Go (19x19)", icon: "⚫" },
     { id: "quarto", mode: "quarto" as GameMode, label: getGameModeLabel("quarto", language), icon: "🧩" },
+    { id: "thera", mode: "thera" as GameMode, label: getGameModeLabel("thera", language), icon: "🏛️" },
+    { id: "encircle", mode: "encircle" as GameMode, label: getGameModeLabel("encircle", language), icon: "⬡" },
     { id: "pylos", mode: "pylos" as GameMode, label: getGameModeLabel("pylos", language), icon: "🔺" },
     { id: "stratego", mode: "stratego" as GameMode, label: getGameModeLabel("stratego", language), icon: "🚩" },
   ], [language]);

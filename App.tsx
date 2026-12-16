@@ -57,6 +57,12 @@ import {
 } from "./utils/aiLogic";
 import { getBestPenteMoveForAI } from "./utils/penteLogic";
 import { performBadukMove, getBestBadukMoveForAI, detectInitialBadukDeadStones, toggleBadukDeadGroup } from "./utils/badukLogic";
+import {
+  buildBadukSgfFilename,
+  extractBadukMoveFromDiff,
+  generateBadukSgf,
+  saveBadukSgfFile,
+} from "./utils/badukSgf";
 import Board from "./components/Board";
 import { generateTriggleBoard, generateAllTriangles, getLineOfPegs, getEdgesFromPegs, getEdgeId, getBestChainTriangleMoveForAI, hasValidChainTriangleMoves } from "./utils/chainTriangleLogic";
 import ChainTriangleBoard from "./components/ChainTriangleBoard";
@@ -76,6 +82,27 @@ import {
   PylosCoord,
   PylosState,
 } from "./utils/pylosLogic";
+import TheraBoard from "./components/TheraBoard";
+import {
+  createInitialTheraState,
+  applyTheraSetupPlace,
+  applyTheraMove,
+  cancelTheraMoveBeforeBuild,
+  applyTheraBuild,
+  getBestTheraSetupCell,
+  getBestTheraTurnForAI,
+  getBestTheraBuildForAI,
+  TheraCoord,
+  TheraState,
+} from "./utils/theraLogic";
+import EncircleBoard, { EncircleUnitIcon } from "./components/EncircleBoard";
+import {
+  createInitialEncircleState,
+  applyEncircleAction,
+  getBestEncircleMoveForAI,
+  EncircleAction,
+  EncircleState,
+} from "./utils/encircleLogic";
 import { historyData } from "./utils/historyData";
 import { createInitialYinshState, getValidYinshMoves, performYinshMove, checkYinshLines, getBestYinshMoveForAI } from "./utils/yinshLogic";
 import { createInitialOnitamaState, ONITAMA_CARDS, getBestOnitamaMoveForAI } from "./onitama";
@@ -87,7 +114,6 @@ import { Logo } from "./components/Logo";
 import { getRandomQuote, Quote } from "./utils/quotes";
 import { SplashScreen } from "./components/SplashScreen";
 import { LeaderboardModal } from "./components/LeaderboardModal";
-import { AdminStatsModal } from "./components/AdminStatsModal";
 import { Logger } from "./utils/logger";
 import { saveStorageItem, saveStorageItemsBatch, loadStorageItem, loadStorageItemsBatch, removeStorageItem, mergePlayerStats, getUserStatsKey, sanitizeChainTriangleScore, countChainTriangleGamesFromRecord } from "./utils/storage";
 import { DailyMissionsState, generateDailyMissions, getTodayDateString } from "./utils/dailyMissions";
@@ -96,9 +122,11 @@ import { DesktopTriviaPanel } from "./components/DesktopTriviaPanel";
 import { OnlinePlayerSearchModal, AI_PLAYER_CANDIDATES } from "./components/OnlinePlayerSearchModal";
 import { insertSimulatedPlayerToLeaderboard, pruneExpiredSimulatedPlayers } from "./utils/simulatedLeaderboard";
 import { PWAInstallButton } from "./components/PWAInstallButton";
+import { PWAUpdateBanner } from "./components/PWAUpdateBanner";
+import { checkForPWAUpdate } from "./utils/pwaUpdater";
 import { IncomingInviteModal, IncomingInviteData } from "./components/IncomingInviteModal";
 import { PostOnlineMatchModal } from "./components/PostOnlineMatchModal";
-import { Radio, Maximize, Minimize, LogOut, Settings } from "lucide-react";
+import { Radio, Maximize, Minimize, LogOut, Settings, ExternalLink, X, Download, Copy, Check, RefreshCw } from "lucide-react";
 
 import { db } from "./firebase";
 import {
@@ -158,7 +186,7 @@ const calculatePointsSpent = (unlockedModes: string[] | undefined, userName: str
   
   const FREE_MODES = [
     "dominio", "pente", "amazons", "corsa", "domineering", 
-    "abalone", "hex", "orbito", "chain_triangle", "yinsh", "baduk", "onitama", "shobu", "quarto", "pylos"
+    "abalone", "hex", "orbito", "chain_triangle", "yinsh", "baduk", "onitama", "shobu", "quarto", "pylos", "thera", "encircle"
   ];
   
   let spent = 0;
@@ -187,10 +215,12 @@ const DEFAULT_STATS: PlayerStats = {
   totalScore: 0,
   totalShobuScore: 0,
   totalOnitamaScore: 0,
-  unlockedModes: ["dominio", "baduk", "quarto", "pylos"],
+  unlockedModes: ["dominio", "baduk", "quarto", "pylos", "thera", "encircle"],
   totalPenteScore: 0,
   totalQuartoScore: 0,
   totalPylosScore: 0,
+  totalTheraScore: 0,
+  totalEncircleScore: 0,
 };
 
 const DEPRECATED_HARD_BADGE_ID = "maestro";
@@ -215,13 +245,15 @@ const buildCleanBadgesMapWithoutDeprecated = (badges: any, fallbackNow: string):
       const id = typeof b === "string" ? b : b?.id;
       if (!id || id === DEPRECATED_HARD_BADGE_ID) return;
       cleaned[id] = typeof b === "object" && b !== null
-        ? { date: b.date || fallbackNow, difficulty: b.difficulty || "normale" }
+        ? { date: b.date || b.unlockedAt || fallbackNow, difficulty: b.difficulty || "normale" }
         : { date: fallbackNow, difficulty: "normale" };
     });
   } else if (typeof badges === "object") {
     Object.entries(badges).forEach(([id, val]: [string, any]) => {
       if (!id || id === DEPRECATED_HARD_BADGE_ID) return;
-      cleaned[id] = val;
+      cleaned[id] = typeof val === "object" && val !== null
+        ? { date: val.date || val.unlockedAt || fallbackNow, difficulty: val.difficulty || "normale" }
+        : { date: typeof val === "string" && val ? val : fallbackNow, difficulty: "normale" };
     });
   }
   return cleaned;
@@ -248,11 +280,15 @@ const BADGE_POINTS: Record<string, number> = {
   stratego_master: 30,
   quarto_hard: 20,
   pylos_hard: 20,
+  thera_hard: 20,
+  encircle_hard: 20,
 };
 
 const getStatKeyForMode = (mode: string): string => {
   if (mode === "quarto") return "quartoStats";
   if (mode === "pylos") return "pylosStats";
+  if (mode === "thera") return "theraStats";
+  if (mode === "encircle") return "encircleStats";
   if (mode === "stratego") return "strategoStats";
   if (mode === "onitama") return "onitamaStats";
   if (mode === "shobu") return "shobuStats";
@@ -280,7 +316,7 @@ const getOnlineMatchWinPoints = (mode: GameMode | string, theme?: BoardTheme): n
   }
   if (mode === "orbito" || mode === "chain_triangle") return 10;
   if (mode === "pente" || mode === "hex") return 15;
-  if (mode === "abalone" || mode === "onitama" || mode === "domineering" || mode === "shobu" || mode === "quarto" || mode === "pylos" || mode === "corsa" || mode === "dominio") return 20;
+  if (mode === "abalone" || mode === "onitama" || mode === "domineering" || mode === "shobu" || mode === "quarto" || mode === "pylos" || mode === "thera" || mode === "encircle" || mode === "corsa" || mode === "dominio") return 20;
   return 20;
 };
 
@@ -290,6 +326,10 @@ const applyModeScore = (currentStats: PlayerStats, mode: GameMode | string, delt
     updated.totalQuartoScore = Math.max(0, (updated.totalQuartoScore || 0) + delta);
   } else if (mode === "pylos") {
     updated.totalPylosScore = Math.max(0, (updated.totalPylosScore || 0) + delta);
+  } else if (mode === "thera") {
+    updated.totalTheraScore = Math.max(0, (updated.totalTheraScore || 0) + delta);
+  } else if (mode === "encircle") {
+    updated.totalEncircleScore = Math.max(0, (updated.totalEncircleScore || 0) + delta);
   } else if (mode === "stratego") {
     updated.totalStrategoScore = Math.max(0, (updated.totalStrategoScore || 0) + delta);
   } else if (mode === "amazons") {
@@ -356,6 +396,8 @@ const App: React.FC = () => {
     if (initialGameMode === "baduk") return savedTheme && savedTheme.startsWith("baduk") ? savedTheme : "baduk-9";
     if (initialGameMode === "quarto") return "quarto";
     if (initialGameMode === "pylos") return "pylos";
+    if (initialGameMode === "thera") return "thera";
+    if (initialGameMode === "encircle") return "encircle";
     return sanitizeDominioTheme(savedTheme);
   };
 
@@ -374,6 +416,25 @@ const App: React.FC = () => {
     const saved = localStorage.getItem("wallgo_pylos_view_mode");
     return saved === "3d" ? "3d" : "2d";
   });
+  const [theraBoardStyle, setTheraBoardStyle] = useState<"neon" | "classic">(() => {
+    return (localStorage.getItem("wallgo_thera_board_style") as "neon" | "classic") || "classic";
+  });
+  const [theraViewMode, setTheraViewMode] = useState<"3d" | "2d">(() => {
+    const saved = localStorage.getItem("wallgo_thera_view_mode");
+    return saved === "2d" ? "2d" : "3d";
+  });
+  const [encircleBoardStyle, setEncircleBoardStyle] = useState<"neon" | "classic">(() => {
+    return (localStorage.getItem("wallgo_encircle_board_style") as "neon" | "classic") || "classic";
+  });
+  const [encircleExpansions, setEncircleExpansions] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("wallgo_encircle_expansions");
+      return saved === null ? true : saved === "true";
+    } catch {
+      return true;
+    }
+  });
+  const pendingTheraAIBuildRef = useRef<TheraCoord | null>(null);
   const [isRandomAbaloneTheme, setIsRandomAbaloneTheme] = useState<boolean>(
     () => {
       return localStorage.getItem("wallgo_abalone_random_theme") !== "false";
@@ -471,6 +532,45 @@ const App: React.FC = () => {
     isOnline: false,
     gameMode: gameState.gameMode || gameMode
   });
+  const badukScoringFinalizedRef = useRef(false);
+  const finalizeBadukScoringAndExitRef = useRef<() => void>(() => {});
+  const [badukSgfFeedback, setBadukSgfFeedback] = useState<"saved" | "shared" | "copied" | null>(null);
+  const badukSgfFeedbackTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const triggerBadukSgfFeedback = useCallback((kind: "saved" | "shared" | "copied") => {
+    setBadukSgfFeedback(kind);
+    if (badukSgfFeedbackTimeoutRef.current) {
+      clearTimeout(badukSgfFeedbackTimeoutRef.current);
+    }
+    badukSgfFeedbackTimeoutRef.current = setTimeout(() => {
+      setBadukSgfFeedback(null);
+    }, 3200);
+  }, []);
+
+  const handleSaveBadukSgf = useCallback(async () => {
+    try {
+      const sgf = generateBadukSgf(gameState, { appVersion: "2.22.13" });
+      const filename = buildBadukSgfFilename(gameState);
+      const outcome = await saveBadukSgfFile(sgf, filename, Capacitor.isNativePlatform());
+      triggerBadukSgfFeedback(outcome === "downloaded" ? "saved" : outcome);
+    } catch (err: any) {
+      if (err?.name !== "AbortError") {
+        console.error("Error exporting Baduk SGF:", err);
+      }
+    }
+  }, [gameState, triggerBadukSgfFeedback]);
+
+  const handleCopyBadukSgf = useCallback(async () => {
+    try {
+      const sgf = generateBadukSgf(gameState, { appVersion: "2.22.13" });
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(sgf);
+        triggerBadukSgfFeedback("copied");
+      }
+    } catch (err) {
+      console.error("Error copying Baduk SGF:", err);
+    }
+  }, [gameState, triggerBadukSgfFeedback]);
 
 
   
@@ -485,6 +585,7 @@ useEffect(() => {
   useEffect(() => {
     if (gameState.status === "playing" && appStateRef.current.status !== "playing") {
       setHumanMovesInSession(0);
+      badukScoringFinalizedRef.current = false;
     }
     appStateRef.current = {
       status: gameState.status,
@@ -496,7 +597,11 @@ useEffect(() => {
 
   useEffect(() => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (appStateRef.current.isOnline) {
+      if (
+        appStateRef.current.isOnline &&
+        appStateRef.current.status !== "ended" &&
+        appStateRef.current.status !== "scoring"
+      ) {
         e.preventDefault();
         e.returnValue = '';
       }
@@ -509,21 +614,6 @@ useEffect(() => {
     localStorage.setItem(`wallGoDifficulty_${gameMode}`, difficulty);
     localStorage.setItem("wallGoDifficulty", difficulty);
   }, [difficulty, gameMode]);
-  const [hasSeenFugaRules, setHasSeenFugaRules] = useState(
-    () => localStorage.getItem("hasSeenFugaRules") === "true",
-  );
-  const [hasSeenDomineeringRules, setHasSeenDomineeringRules] = useState(
-    () => localStorage.getItem("hasSeenDomineeringRules") === "true",
-  );
-  const [hasSeenAbaloneRules, setHasSeenAbaloneRules] = useState(
-    () => localStorage.getItem("hasSeenAbaloneRules") === "true",
-  );
-  const [hasSeenHexRules, setHasSeenHexRules] = useState(
-    () => localStorage.getItem("hasSeenHexRules") === "true",
-  );
-  const [hasSeenOrbitoRules, setHasSeenOrbitoRules] = useState(
-    () => localStorage.getItem("hasSeenOrbitoRules") === "true",
-  );
   const [startingPreference, setStartingPreference] =
     useState<StartingPlayerPreference>(() => {
       try {
@@ -572,12 +662,15 @@ useEffect(() => {
   });
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isAppSettingsOpen, setIsAppSettingsOpen] = useState(false);
+  const [pwaUpdateCheckStatus, setPwaUpdateCheckStatus] = useState<
+    "idle" | "checking" | "up-to-date" | "updating"
+  >("idle");
   const [settingsTab, setSettingsTab] = useState<"general" | "account">(
     "general",
   );
   const [isRulesOpen, setIsRulesOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
-  const [historyMode, setHistoryMode] = useState<GameMode | "pylos" | null>(null);
+  const [historyMode, setHistoryMode] = useState<GameMode | "pylos" | "thera" | null>(null);
   const [isOrbitoRulesOpen, setIsOrbitoRulesOpen] = useState(false);
   const [isPenteRulesOpen, setIsPenteRulesOpen] = useState(false);
   const [isShobuRulesOpen, setIsShobuRulesOpen] = useState(false);
@@ -587,6 +680,8 @@ useEffect(() => {
   const [isStrategoRulesOpen, setIsStrategoRulesOpen] = useState(false);
   const [isQuartoRulesOpen, setIsQuartoRulesOpen] = useState(false);
   const [isPylosRulesOpen, setIsPylosRulesOpen] = useState(false);
+  const [isTheraRulesOpen, setIsTheraRulesOpen] = useState(false);
+  const [isEncircleRulesOpen, setIsEncircleRulesOpen] = useState(false);
   const [isPylosPreviewOpen, setIsPylosPreviewOpen] = useState(false);
   const [pylosLineVariant, setPylosLineVariant] = useState<boolean>(() => {
     try {
@@ -609,18 +704,60 @@ useEffect(() => {
     } catch (e) {}
     return "balanced";
   });
-  const [hasSeenPenteRules, setHasSeenPenteRules] = useState(
-    () => localStorage.getItem("hasSeenPenteRules") === "true",
-  );
-  const [hasSeenShobuRules, setHasSeenShobuRules] = useState(
-    () => localStorage.getItem("hasSeenShobuRules") === "true"
-  );
-  const [hasSeenYinshRules, setHasSeenYinshRules] = useState(
-    () => localStorage.getItem("hasSeenYinshRules") === "true"
-  );
-  const [hasSeenOnitamaRules, setHasSeenOnitamaRules] = useState(
-    () => localStorage.getItem("hasSeenOnitamaRules") === "true"
-  );
+
+  const seenRulesMemoryRef = useRef<Set<string>>(new Set());
+
+  const openFirstTimeRulesIfNeeded = useCallback((mode: GameMode) => {
+    const RULES_STORAGE_KEYS: Record<GameMode, string> = {
+      dominio: "hasSeenDominioRules",
+      corsa: "hasSeenFugaRules",
+      amazons: "hasSeenAmazonsRules",
+      domineering: "hasSeenDomineeringRules",
+      abalone: "hasSeenAbaloneRules",
+      hex: "hasSeenHexRules",
+      chain_triangle: "hasSeenChainTriangleRules",
+      orbito: "hasSeenOrbitoRules",
+      pente: "hasSeenPenteRules",
+      shobu: "hasSeenShobuRules",
+      yinsh: "hasSeenYinshRules",
+      onitama: "hasSeenOnitamaRules",
+      baduk: "hasSeenBadukRules",
+      stratego: "hasSeenStrategoRules",
+      quarto: "hasSeenQuartoRules",
+      pylos: "hasSeenPylosRules",
+      thera: "hasSeenTheraRules",
+      encircle: "hasSeenEncircleRules",
+    };
+
+    const storageKey = RULES_STORAGE_KEYS[mode];
+    if (!storageKey) return;
+
+    let alreadySeen = seenRulesMemoryRef.current.has(storageKey);
+    if (!alreadySeen) {
+      try {
+        alreadySeen = localStorage.getItem(storageKey) === "true";
+      } catch {}
+    }
+    if (alreadySeen) return;
+
+    seenRulesMemoryRef.current.add(storageKey);
+    try {
+      localStorage.setItem(storageKey, "true");
+    } catch {}
+
+    if (mode === "orbito") setIsOrbitoRulesOpen(true);
+    else if (mode === "pente") setIsPenteRulesOpen(true);
+    else if (mode === "shobu") setIsShobuRulesOpen(true);
+    else if (mode === "yinsh") setIsYinshRulesOpen(true);
+    else if (mode === "onitama") setIsOnitamaRulesOpen(true);
+    else if (mode === "baduk") setIsBadukRulesOpen(true);
+    else if (mode === "stratego") setIsStrategoRulesOpen(true);
+    else if (mode === "quarto") setIsQuartoRulesOpen(true);
+    else if (mode === "pylos") setIsPylosRulesOpen(true);
+    else if (mode === "thera") setIsTheraRulesOpen(true);
+    else if (mode === "encircle") setIsEncircleRulesOpen(true);
+    else setIsRulesOpen(true);
+  }, []);
 
 
   useEffect(() => {
@@ -670,18 +807,22 @@ useEffect(() => {
     }
   }, [gameMode, savedGamesVersion, gameState.status, hasDismissedResumeModal]);
 
-  const [hasSeenBadukRules, setHasSeenBadukRules] = useState(
-    () => localStorage.getItem("hasSeenBadukRules") === "true"
-  );
   const [isPrivacyOpen, setIsPrivacyOpen] = useState(false);
   const [isLeaderboardOpen, setIsLeaderboardOpen] = useState(false);
-  const [isAdminStatsOpen, setIsAdminStatsOpen] = useState(false);
+  const [isAdminMonitorOpen, setIsAdminMonitorOpen] = useState(false);
   const [userName, setUserName] = useState("Player");
   const [userLocation, setUserLocation] = useState("");
   const [userComment, setUserComment] = useState("");
   const [userEmail, setUserEmail] = useState("");
   const [isTester, setIsTester] = useState(false);
-  const isAdmin = (userName === "ZioSeb" && userLocation === "Sant'Alfio") || userEmail.toLowerCase() === "ziosebzioseb@gmail.com";
+  const isSeb26Admin =
+    userName.trim().toLowerCase() === "seb26" &&
+    userLocation.trim().toLowerCase() === "italy" &&
+    userEmail.trim().toLowerCase() === "ziosebzioseb@gmail.com";
+  const canAccessAdminStats =
+    (userName === "ZioSeb" && userLocation === "Sant'Alfio") || isSeb26Admin;
+  const isAdmin =
+    canAccessAdminStats || userEmail.trim().toLowerCase() === "ziosebzioseb@gmail.com";
   const isStrategoAdmin = isAdmin ||
     userEmail.toLowerCase().includes("zioseb") ||
     userName.toLowerCase() === "zioseb" ||
@@ -699,6 +840,7 @@ useEffect(() => {
     setPcSelectedGame("stratego");
     setSetupView("details");
     setGameState((prev) => ({ ...prev, status: "setup" }));
+    openFirstTimeRulesIfNeeded("stratego");
 
     // Check if there is a saved game for Stratego
     try {
@@ -718,7 +860,7 @@ useEffect(() => {
       setPendingSavedGameInfo(null);
       setIsResumeModalOpen(false);
     }
-  }, []);
+  }, [openFirstTimeRulesIfNeeded]);
   const [deviceId, setDeviceId] = useState("");
   const [isRegistrationOpen, setIsRegistrationOpen] = useState(false);
   const [requirePointsToUnlock, setRequirePointsToUnlock] = useState<boolean>(() => {
@@ -755,38 +897,10 @@ useEffect(() => {
     return () => unsub();
   }, []);
 
-  const handleToggleRequirePointsToUnlock = useCallback(async (enabled: boolean) => {
-    setRequirePointsToUnlock(enabled);
-    try {
-      localStorage.setItem("wallgo_require_points_to_unlock", enabled ? "true" : "false");
-    } catch {}
-    if (!db) return;
-    try {
-      await setDoc(
-        doc(db, "app_config", "global"),
-        {
-          requirePointsToUnlock: enabled,
-          updatedAt: new Date().toISOString(),
-        },
-        { merge: true },
-      );
-    } catch (err) {
-      console.error(
-        "Firestore Error [write app_config/global]:",
-        JSON.stringify({
-          error: err instanceof Error ? err.message : String(err),
-          operationType: "write",
-          path: "app_config/global",
-        }),
-      );
-      throw err;
-    }
-  }, []);
-
   const [stats, setStats] = useState<PlayerStats>(DEFAULT_STATS);
   const isModeUnlocked = useCallback((mode: string) => {
     if (!requirePointsToUnlock) return true;
-    if (mode === "quarto" || mode === "stratego" || mode === "dominio" || mode === "baduk" || mode === "pylos") return true;
+    if (mode === "quarto" || mode === "stratego" || mode === "dominio" || mode === "baduk" || mode === "pylos" || mode === "thera") return true;
     if (isTester && userEmail.toLowerCase().includes("@gmail.com")) return true;
     return (stats.unlockedModes && stats.unlockedModes.includes(mode as GameMode)) || (stats.freeUnlockedModes && stats.freeUnlockedModes.includes(mode as GameMode));
   }, [requirePointsToUnlock, isTester, userEmail, stats.unlockedModes, stats.freeUnlockedModes]);
@@ -946,11 +1060,16 @@ useEffect(() => {
       };
       if (targetStats.badges && Array.isArray(targetStats.badges)) {
         targetStats.badges.forEach((b: any) => {
-          const id = typeof b === "string" ? b : b.id;
+          const id = typeof b === "string" ? b : b?.id;
           if (!id || id === DEPRECATED_HARD_BADGE_ID) return;
+          const badgeDate =
+            typeof b === "object" && b !== null && (b.date || b.unlockedAt)
+              ? (b.date || b.unlockedAt)
+              : now;
           badgesUpdate[id] = {
-            unlockedAt: typeof b === "object" && (b.unlockedAt || b.date) ? (b.unlockedAt || b.date) : now,
-            difficulty: typeof b === "object" && b.difficulty ? b.difficulty : "normale",
+            date: badgeDate,
+            unlockedAt: badgeDate,
+            difficulty: typeof b === "object" && b?.difficulty ? b.difficulty : "normale",
           };
         });
       }
@@ -987,6 +1106,10 @@ useEffect(() => {
         totalOrbitoScore: targetStats.totalOrbitoScore || 0,
         totalBadukScore: targetStats.totalBadukScore || 0,
         totalStrategoScore: targetStats.totalStrategoScore || 0,
+        totalQuartoScore: targetStats.totalQuartoScore || 0,
+        totalPylosScore: targetStats.totalPylosScore || 0,
+        totalTheraScore: targetStats.totalTheraScore || 0,
+        totalEncircleScore: targetStats.totalEncircleScore || 0,
         totalOnlineMatches: targetStats.totalOnlineMatches || 0,
         unlockedModes: targetStats.unlockedModes || [],
         freeUnlockedModes: targetStats.freeUnlockedModes || [],
@@ -994,35 +1117,35 @@ useEffect(() => {
         version: APP_VERSION
       }, { merge: true });
 
-      // Clean up old leaderboard document on rename so old name is not orphaned with stale score
-      if (oldUserName && oldUserName !== "Player" && oldUserName !== targetUserName) {
+      // Clean up old leaderboard document on rename ONLY if no other device still uses oldUserName
+      if (oldUserName && oldUserName !== "Player" && oldUserName.trim().toLowerCase() !== targetUserName.trim().toLowerCase()) {
         try {
-          const oldLoc = oldUserLocation !== undefined ? oldUserLocation : targetUserLocation;
-          const oldSlug = oldLoc
-            ? `${oldUserName.toLowerCase().replace(/[^a-z0-9]/g, "_")}_${oldLoc.toLowerCase().replace(/[^a-z0-9]/g, "_")}`
-            : oldUserName.toLowerCase().replace(/[^a-z0-9]/g, "_");
-          const oldSlugPlain = oldUserName.toLowerCase().replace(/[^a-z0-9]/g, "_");
-          await deleteDoc(doc(db, "leaderboard", oldSlug));
-          if (oldSlugPlain !== oldSlug) {
-            await deleteDoc(doc(db, "leaderboard", oldSlugPlain));
+          const oldDevSnap = await getDocs(
+            query(collection(db, "devices"), where("userName", "==", oldUserName))
+          );
+          const hasOtherDeviceForOldUser = oldDevSnap.docs.some((d) => d.id !== targetDeviceId);
+          if (!hasOtherDeviceForOldUser) {
+            const oldLoc = oldUserLocation !== undefined ? oldUserLocation : targetUserLocation;
+            const oldSlug = oldLoc
+              ? `${oldUserName.toLowerCase().replace(/[^a-z0-9]/g, "_")}_${oldLoc.toLowerCase().replace(/[^a-z0-9]/g, "_")}`
+              : oldUserName.toLowerCase().replace(/[^a-z0-9]/g, "_");
+            const oldSlugPlain = oldUserName.toLowerCase().replace(/[^a-z0-9]/g, "_");
+            await deleteDoc(doc(db, "leaderboard", oldSlug));
+            if (oldSlugPlain !== oldSlug) {
+              await deleteDoc(doc(db, "leaderboard", oldSlugPlain));
+            }
           }
         } catch (e) {
           console.warn("Could not clean up old leaderboard doc on rename:", e);
         }
       }
 
-      const newSlug = targetUserLocation
-        ? `${targetUserName.toLowerCase().replace(/[^a-z0-9]/g, "_")}_${targetUserLocation.toLowerCase().replace(/[^a-z0-9]/g, "_")}`
-        : targetUserName.toLowerCase().replace(/[^a-z0-9]/g, "_");
-
-      const displayName = targetUserLocation ? `${targetUserName} (${targetUserLocation})` : targetUserName;
-
       const calcGamesObj = (obj: any) => {
         if (!obj) return 0;
         let sum = 0;
         Object.values(obj).forEach((val: any) => {
           if (typeof val === 'object' && val !== null) {
-            sum += (val.wins || 0) + (val.losses || 0);
+            sum += (Number(val.wins) || 0) + (Number(val.losses) || 0);
           } else if (typeof val === 'number') {
             sum += val;
           }
@@ -1030,64 +1153,296 @@ useEffect(() => {
         return sum;
       };
 
-      const baseGames = calcGamesObj(targetStats[2]) + calcGamesObj(targetStats[3]) + calcGamesObj(targetStats[4]) + calcGamesObj(targetStats.stats);
-      const corsaGames = calcGamesObj(targetStats.corsaStats);
-      const amazonsGames = calcGamesObj(targetStats.amazonsStats);
-      const domineeringGames = calcGamesObj(targetStats.domineeringStats);
-      const abaloneGames = calcGamesObj(targetStats.abaloneStats);
-      const hexGames = calcGamesObj(targetStats.hexStats);
-      const chainTriangleGames = calcGamesObj(targetStats.chainTriangleStats);
-      const penteGames = calcGamesObj(targetStats.penteStats);
-      const shobuGames = calcGamesObj(targetStats.shobuStats);
-      const yinshGames = calcGamesObj(targetStats.yinshStats);
-      const onitamaGames = calcGamesObj(targetStats.onitamaStats);
-      const orbitoGames = calcGamesObj(targetStats.orbitoStats);
-      const badukGames = calcGamesObj(targetStats.badukStats);
-      const strategoGames = calcGamesObj(targetStats.strategoStats);
-      const quartoGames = calcGamesObj(targetStats.quartoStats);
-      const pylosGames = calcGamesObj(targetStats.pylosStats);
+      const countDeviceModeGames = (data: any, statKey: string): number => {
+        const nestedObj = data?.[statKey];
+        const diffs = ['facile', 'normale', 'difficile', 'estrema', 'maestro'];
+        let diffSum = 0;
+        diffs.forEach((diff) => {
+          const nw = Number(nestedObj?.[diff]?.wins) || 0;
+          const nl = Number(nestedObj?.[diff]?.losses) || 0;
+          const fw = Number(data?.[`${statKey}.${diff}.wins`]) || 0;
+          const fl = Number(data?.[`${statKey}.${diff}.losses`]) || 0;
+          diffSum += Math.max(nw, fw) + Math.max(nl, fl);
+        });
+        const extraNestedSum = nestedObj && typeof nestedObj === 'object'
+          ? Object.entries(nestedObj).reduce((acc, [k, v]: [string, any]) => {
+              if (diffs.includes(k)) return acc;
+              if (typeof v === 'object' && v !== null) return acc + (Number(v.wins) || 0) + (Number(v.losses) || 0);
+              if (typeof v === 'number') return acc + v;
+              return acc;
+            }, 0)
+          : 0;
+        const total = diffSum + extraNestedSum;
+        if (statKey === 'stats') {
+          const legacySum = calcGamesObj(data?.[2]) + calcGamesObj(data?.[3]) + calcGamesObj(data?.[4]);
+          return Math.max(total, legacySum);
+        }
+        return total;
+      };
 
-      const totalGamesOverall = baseGames + corsaGames + amazonsGames + domineeringGames + abaloneGames + hexGames + chainTriangleGames + penteGames + shobuGames + yinshGames + onitamaGames + orbitoGames + badukGames + strategoGames + quartoGames + pylosGames;
+      // Fetch all existing devices for targetUserName and existing leaderboard doc so we NEVER downgrade an existing profile
+      let effectiveLocation = (targetUserLocation || "").trim();
+      let mergedBaseScore = sanitizedWallGoScore;
+      let mergedFugaScore = targetStats.totalFugaScore || 0;
+      let mergedAmazonsScore = targetStats.totalAmazonsScore || 0;
+      let mergedDomineeringScore = targetStats.totalDomineeringScore || 0;
+      let mergedAbaloneScore = targetStats.totalAbaloneScore || 0;
+      let mergedHexScore = targetStats.totalHexScore || 0;
+      let mergedChainTriangleScore = sanitizedChainTriangleScore;
+      let mergedPenteScore = targetStats.totalPenteScore || 0;
+      let mergedShobuScore = targetStats.totalShobuScore || 0;
+      let mergedYinshScore = targetStats.totalYinshScore || 0;
+      let mergedOnitamaScore = targetStats.totalOnitamaScore || 0;
+      let mergedOrbitoScore = targetStats.totalOrbitoScore || 0;
+      let mergedBadukScore = targetStats.totalBadukScore || 0;
+      let mergedStrategoScore = targetStats.totalStrategoScore || 0;
+      let mergedQuartoScore = targetStats.totalQuartoScore || 0;
+      let mergedPylosScore = targetStats.totalPylosScore || 0;
+      let mergedTheraScore = targetStats.totalTheraScore || 0;
+      let mergedEncircleScore = targetStats.totalEncircleScore || 0;
 
-      const pointsSpent = calculatePointsSpent(targetStats.unlockedModes || [], targetUserName, targetUserLocation, targetStats.freeUnlockedModes || []);
+      let baseGames = Math.max(calcGamesObj(targetStats[2]) + calcGamesObj(targetStats[3]) + calcGamesObj(targetStats[4]), calcGamesObj(targetStats.stats));
+      let corsaGames = calcGamesObj(targetStats.corsaStats);
+      let amazonsGames = calcGamesObj(targetStats.amazonsStats);
+      let domineeringGames = calcGamesObj(targetStats.domineeringStats);
+      let abaloneGames = calcGamesObj(targetStats.abaloneStats);
+      let hexGames = calcGamesObj(targetStats.hexStats);
+      let chainTriangleGames = Math.max(calcGamesObj(targetStats.chainTriangleStats), countChainTriangleGamesFromRecord(targetStats));
+      let penteGames = calcGamesObj(targetStats.penteStats);
+      let shobuGames = calcGamesObj(targetStats.shobuStats);
+      let yinshGames = calcGamesObj(targetStats.yinshStats);
+      let onitamaGames = calcGamesObj(targetStats.onitamaStats);
+      let orbitoGames = calcGamesObj(targetStats.orbitoStats);
+      let badukGames = calcGamesObj(targetStats.badukStats);
+      let strategoGames = calcGamesObj(targetStats.strategoStats);
+      let quartoGames = calcGamesObj(targetStats.quartoStats);
+      let pylosGames = calcGamesObj(targetStats.pylosStats);
+      let theraGames = calcGamesObj(targetStats.theraStats);
+      let encircleGames = calcGamesObj(targetStats.encircleStats);
 
-      const totalScoreOverall = Math.max(0,
-        sanitizedWallGoScore +
-        (targetStats.totalFugaScore || 0) +
-        (targetStats.totalAmazonsScore || 0) +
-        (targetStats.totalDomineeringScore || 0) +
-        (targetStats.totalAbaloneScore || 0) +
-        (targetStats.totalHexScore || 0) +
-        sanitizedChainTriangleScore +
-        (targetStats.totalPenteScore || 0) +
-        (targetStats.totalShobuScore || 0) +
-        (targetStats.totalYinshScore || 0) +
-        (targetStats.totalOnitamaScore || 0) +
-        (targetStats.totalOrbitoScore || 0) +
-        (targetStats.totalBadukScore || 0) +
-        (targetStats.totalStrategoScore || 0) +
-        (targetStats.totalQuartoScore || 0) +
-        (targetStats.totalPylosScore || 0) - pointsSpent
+      const mergedUnlockedModes = new Set<string>(targetStats.unlockedModes || []);
+      const mergedFreeUnlockedModes = new Set<string>(targetStats.freeUnlockedModes || []);
+      let existingLbOverall = 0;
+      let existingLbGamesOverall = 0;
+
+      try {
+        const peerSnap = await getDocs(
+          query(collection(db, "devices"), where("userName", "==", targetUserName))
+        );
+        let bestPeerScore = -1;
+        peerSnap.forEach((d) => {
+          const data = d.data();
+          const peerLoc = (data.userLocation || "").trim();
+          if (effectiveLocation && peerLoc && peerLoc.toLowerCase() !== effectiveLocation.toLowerCase()) {
+            return;
+          }
+          const cleanPeerBase = sanitizeZioSebWallGoScore(targetUserName, data.totalScore);
+          const peerCtGames = Math.max(countDeviceModeGames(data, 'chainTriangleStats'), countChainTriangleGamesFromRecord(data));
+          const cleanPeerCt = sanitizeChainTriangleScore(data.totalChainTriangleScore, peerCtGames, data);
+          const peerTotalApprox =
+            cleanPeerBase +
+            (Number(data.totalFugaScore) || 0) +
+            (Number(data.totalAmazonsScore) || 0) +
+            (Number(data.totalDomineeringScore) || 0) +
+            (Number(data.totalAbaloneScore) || 0) +
+            (Number(data.totalHexScore) || 0) +
+            cleanPeerCt +
+            (Number(data.totalPenteScore) || 0) +
+            (Number(data.totalShobuScore) || 0) +
+            (Number(data.totalYinshScore) || 0) +
+            (Number(data.totalOnitamaScore) || 0) +
+            (Number(data.totalOrbitoScore) || 0) +
+            (Number(data.totalBadukScore) || 0) +
+            (Number(data.totalStrategoScore) || 0) +
+            (Number(data.totalQuartoScore) || 0) +
+            (Number(data.totalPylosScore) || 0) +
+            (Number(data.totalTheraScore) || 0) +
+            (Number(data.totalEncircleScore) || 0);
+
+          if (!effectiveLocation && peerLoc && peerTotalApprox > bestPeerScore) {
+            bestPeerScore = peerTotalApprox;
+            effectiveLocation = peerLoc;
+          }
+
+          mergedBaseScore = Math.max(mergedBaseScore, cleanPeerBase);
+          mergedFugaScore = Math.max(mergedFugaScore, Number(data.totalFugaScore) || 0);
+          mergedAmazonsScore = Math.max(mergedAmazonsScore, Number(data.totalAmazonsScore) || 0);
+          mergedDomineeringScore = Math.max(mergedDomineeringScore, Number(data.totalDomineeringScore) || 0);
+          mergedAbaloneScore = Math.max(mergedAbaloneScore, Number(data.totalAbaloneScore) || 0);
+          mergedHexScore = Math.max(mergedHexScore, Number(data.totalHexScore) || 0);
+          mergedChainTriangleScore = Math.max(mergedChainTriangleScore, cleanPeerCt);
+          mergedPenteScore = Math.max(mergedPenteScore, Number(data.totalPenteScore) || 0);
+          mergedShobuScore = Math.max(mergedShobuScore, Number(data.totalShobuScore) || 0);
+          mergedYinshScore = Math.max(mergedYinshScore, Number(data.totalYinshScore) || 0);
+          mergedOnitamaScore = Math.max(mergedOnitamaScore, Number(data.totalOnitamaScore) || 0);
+          mergedOrbitoScore = Math.max(mergedOrbitoScore, Number(data.totalOrbitoScore) || 0);
+          mergedBadukScore = Math.max(mergedBadukScore, Number(data.totalBadukScore) || 0);
+          mergedStrategoScore = Math.max(mergedStrategoScore, Number(data.totalStrategoScore) || 0);
+          mergedQuartoScore = Math.max(mergedQuartoScore, Number(data.totalQuartoScore) || 0);
+          mergedPylosScore = Math.max(mergedPylosScore, Number(data.totalPylosScore) || 0);
+          mergedTheraScore = Math.max(mergedTheraScore, Number(data.totalTheraScore) || 0);
+          mergedEncircleScore = Math.max(mergedEncircleScore, Number(data.totalEncircleScore) || 0);
+
+          baseGames = Math.max(baseGames, countDeviceModeGames(data, 'stats'));
+          corsaGames = Math.max(corsaGames, countDeviceModeGames(data, 'corsaStats'));
+          amazonsGames = Math.max(amazonsGames, countDeviceModeGames(data, 'amazonsStats'));
+          domineeringGames = Math.max(domineeringGames, countDeviceModeGames(data, 'domineeringStats'));
+          abaloneGames = Math.max(abaloneGames, countDeviceModeGames(data, 'abaloneStats'));
+          hexGames = Math.max(hexGames, countDeviceModeGames(data, 'hexStats'));
+          chainTriangleGames = Math.max(chainTriangleGames, peerCtGames);
+          penteGames = Math.max(penteGames, countDeviceModeGames(data, 'penteStats'));
+          shobuGames = Math.max(shobuGames, countDeviceModeGames(data, 'shobuStats'));
+          yinshGames = Math.max(yinshGames, countDeviceModeGames(data, 'yinshStats'));
+          onitamaGames = Math.max(onitamaGames, countDeviceModeGames(data, 'onitamaStats'));
+          orbitoGames = Math.max(orbitoGames, countDeviceModeGames(data, 'orbitoStats'));
+          badukGames = Math.max(badukGames, countDeviceModeGames(data, 'badukStats'));
+          strategoGames = Math.max(strategoGames, countDeviceModeGames(data, 'strategoStats'));
+          quartoGames = Math.max(quartoGames, countDeviceModeGames(data, 'quartoStats'));
+          pylosGames = Math.max(pylosGames, countDeviceModeGames(data, 'pylosStats'));
+          theraGames = Math.max(theraGames, countDeviceModeGames(data, 'theraStats'));
+          encircleGames = Math.max(encircleGames, countDeviceModeGames(data, 'encircleStats'));
+
+          if (Array.isArray(data.unlockedModes)) {
+            data.unlockedModes.forEach((m: string) => mergedUnlockedModes.add(m));
+          }
+          if (Array.isArray(data.freeUnlockedModes)) {
+            data.freeUnlockedModes.forEach((m: string) => mergedFreeUnlockedModes.add(m));
+          }
+        });
+      } catch (e) {
+        console.warn("Could not read peer devices before leaderboard sync:", e);
+      }
+
+      const newSlug = effectiveLocation
+        ? `${targetUserName.toLowerCase().replace(/[^a-z0-9]/g, "_")}_${effectiveLocation.toLowerCase().replace(/[^a-z0-9]/g, "_")}`
+        : targetUserName.toLowerCase().replace(/[^a-z0-9]/g, "_");
+      const plainSlug = targetUserName.toLowerCase().replace(/[^a-z0-9]/g, "_");
+
+      try {
+        const [existingLbDoc, existingPlainLbDoc] = await Promise.all([
+          getDoc(doc(db, "leaderboard", newSlug)).catch(() => null),
+          newSlug !== plainSlug ? getDoc(doc(db, "leaderboard", plainSlug)).catch(() => null) : Promise.resolve(null),
+        ]);
+        [existingLbDoc, existingPlainLbDoc].forEach((lbSnap) => {
+          if (!lbSnap || !lbSnap.exists()) return;
+          const lbData = lbSnap.data();
+          const cleanLbBase = sanitizeZioSebWallGoScore(targetUserName, lbData.totalScore);
+          const lbCtGames = Number(lbData.totalGamesTarget?.chain_triangle) || 0;
+          chainTriangleGames = Math.max(chainTriangleGames, lbCtGames);
+          const cleanLbCt = sanitizeChainTriangleScore(lbData.totalChainTriangleScore, chainTriangleGames, lbData);
+
+          mergedBaseScore = Math.max(mergedBaseScore, cleanLbBase);
+          mergedFugaScore = Math.max(mergedFugaScore, Number(lbData.totalFugaScore) || 0);
+          mergedAmazonsScore = Math.max(mergedAmazonsScore, Number(lbData.totalAmazonsScore) || 0);
+          mergedDomineeringScore = Math.max(mergedDomineeringScore, Number(lbData.totalDomineeringScore) || 0);
+          mergedAbaloneScore = Math.max(mergedAbaloneScore, Number(lbData.totalAbaloneScore) || 0);
+          mergedHexScore = Math.max(mergedHexScore, Number(lbData.totalHexScore) || 0);
+          mergedChainTriangleScore = Math.max(mergedChainTriangleScore, cleanLbCt);
+          mergedPenteScore = Math.max(mergedPenteScore, Number(lbData.totalPenteScore) || 0);
+          mergedShobuScore = Math.max(mergedShobuScore, Number(lbData.totalShobuScore) || 0);
+          mergedYinshScore = Math.max(mergedYinshScore, Number(lbData.totalYinshScore) || 0);
+          mergedOnitamaScore = Math.max(mergedOnitamaScore, Number(lbData.totalOnitamaScore) || 0);
+          mergedOrbitoScore = Math.max(mergedOrbitoScore, Number(lbData.totalOrbitoScore) || 0);
+          mergedBadukScore = Math.max(mergedBadukScore, Number(lbData.totalBadukScore) || 0);
+          mergedStrategoScore = Math.max(mergedStrategoScore, Number(lbData.totalStrategoScore) || 0);
+          mergedQuartoScore = Math.max(mergedQuartoScore, Number(lbData.totalQuartoScore) || 0);
+          mergedPylosScore = Math.max(mergedPylosScore, Number(lbData.totalPylosScore) || 0);
+          mergedTheraScore = Math.max(mergedTheraScore, Number(lbData.totalTheraScore) || 0);
+          mergedEncircleScore = Math.max(mergedEncircleScore, Number(lbData.totalEncircleScore) || 0);
+
+          const t = lbData.totalGamesTarget || {};
+          baseGames = Math.max(baseGames, Number(t.generale) || 0);
+          corsaGames = Math.max(corsaGames, Number(t.corsa) || 0);
+          amazonsGames = Math.max(amazonsGames, Number(t.amazons) || 0);
+          domineeringGames = Math.max(domineeringGames, Number(t.domineering) || 0);
+          abaloneGames = Math.max(abaloneGames, Number(t.abalone) || 0);
+          hexGames = Math.max(hexGames, Number(t.hex) || 0);
+          penteGames = Math.max(penteGames, Number(t.pente) || 0);
+          shobuGames = Math.max(shobuGames, Number(t.shobu) || 0);
+          yinshGames = Math.max(yinshGames, Number(t.yinsh) || 0);
+          onitamaGames = Math.max(onitamaGames, Number(t.onitama) || 0);
+          orbitoGames = Math.max(orbitoGames, Number(t.orbito) || 0);
+          badukGames = Math.max(badukGames, Number(t.baduk) || 0);
+          strategoGames = Math.max(strategoGames, Number(t.stratego) || 0);
+          quartoGames = Math.max(quartoGames, Number(t.quarto) || 0);
+          pylosGames = Math.max(pylosGames, Number(t.pylos) || 0);
+          theraGames = Math.max(theraGames, Number(t.thera) || 0);
+          encircleGames = Math.max(encircleGames, Number(t.encircle) || 0);
+          existingLbGamesOverall = Math.max(existingLbGamesOverall, Number(lbData.totalGamesOverall) || 0);
+
+          if (typeof lbData.totalScoreOverall === 'number') {
+            let cleanOverall = lbData.totalScoreOverall;
+            if (typeof lbData.totalScore === 'number' && cleanLbBase !== lbData.totalScore) {
+              cleanOverall = Math.max(0, cleanOverall - (lbData.totalScore - cleanLbBase));
+            }
+            if (typeof lbData.totalChainTriangleScore === 'number' && cleanLbCt !== lbData.totalChainTriangleScore) {
+              cleanOverall = Math.max(0, cleanOverall - (lbData.totalChainTriangleScore - cleanLbCt));
+            }
+            existingLbOverall = Math.max(existingLbOverall, Number(cleanOverall.toFixed(6)));
+          }
+        });
+      } catch (e) {
+        console.warn("Could not read existing leaderboard doc before sync:", e);
+      }
+
+      const displayName = effectiveLocation ? `${targetUserName} (${effectiveLocation})` : targetUserName;
+
+      const summedGames =
+        baseGames + corsaGames + amazonsGames + domineeringGames + abaloneGames + hexGames +
+        chainTriangleGames + penteGames + shobuGames + yinshGames + onitamaGames + orbitoGames +
+        badukGames + strategoGames + quartoGames + pylosGames + theraGames + encircleGames;
+      const totalGamesOverall = Math.max(summedGames, existingLbGamesOverall);
+
+      const finalChainTriangleScore = chainTriangleGames > 0 ? mergedChainTriangleScore : 0;
+      const pointsSpent = calculatePointsSpent(
+        Array.from(mergedUnlockedModes),
+        targetUserName,
+        effectiveLocation,
+        Array.from(mergedFreeUnlockedModes)
       );
+
+      const computedTotalScoreOverall = Math.max(0,
+        mergedBaseScore +
+        mergedFugaScore +
+        mergedAmazonsScore +
+        mergedDomineeringScore +
+        mergedAbaloneScore +
+        mergedHexScore +
+        finalChainTriangleScore +
+        mergedPenteScore +
+        mergedShobuScore +
+        mergedYinshScore +
+        mergedOnitamaScore +
+        mergedOrbitoScore +
+        mergedBadukScore +
+        mergedStrategoScore +
+        mergedQuartoScore +
+        mergedPylosScore +
+        mergedTheraScore +
+        mergedEncircleScore - pointsSpent
+      );
+      const totalScoreOverall = Math.max(computedTotalScoreOverall, existingLbOverall);
 
       await setDoc(doc(db, "leaderboard", newSlug), {
         userName: displayName,
-        totalScore: sanitizedWallGoScore,
-        totalFugaScore: targetStats.totalFugaScore || 0,
-        totalAmazonsScore: targetStats.totalAmazonsScore || 0,
-        totalDomineeringScore: targetStats.totalDomineeringScore || 0,
-        totalAbaloneScore: targetStats.totalAbaloneScore || 0,
-        totalHexScore: targetStats.totalHexScore || 0,
-        totalChainTriangleScore: sanitizedChainTriangleScore,
-        totalPenteScore: targetStats.totalPenteScore || 0,
-        totalShobuScore: targetStats.totalShobuScore || 0,
-        totalYinshScore: targetStats.totalYinshScore || 0,
-        totalOnitamaScore: targetStats.totalOnitamaScore || 0,
-        totalOrbitoScore: targetStats.totalOrbitoScore || 0,
-        totalBadukScore: targetStats.totalBadukScore || 0,
-        totalStrategoScore: targetStats.totalStrategoScore || 0,
-        totalQuartoScore: targetStats.totalQuartoScore || 0,
-        totalPylosScore: targetStats.totalPylosScore || 0,
+        totalScore: mergedBaseScore,
+        totalFugaScore: mergedFugaScore,
+        totalAmazonsScore: mergedAmazonsScore,
+        totalDomineeringScore: mergedDomineeringScore,
+        totalAbaloneScore: mergedAbaloneScore,
+        totalHexScore: mergedHexScore,
+        totalChainTriangleScore: finalChainTriangleScore,
+        totalPenteScore: mergedPenteScore,
+        totalShobuScore: mergedShobuScore,
+        totalYinshScore: mergedYinshScore,
+        totalOnitamaScore: mergedOnitamaScore,
+        totalOrbitoScore: mergedOrbitoScore,
+        totalBadukScore: mergedBadukScore,
+        totalStrategoScore: mergedStrategoScore,
+        totalQuartoScore: mergedQuartoScore,
+        totalPylosScore: mergedPylosScore,
+        totalTheraScore: mergedTheraScore,
+        totalEncircleScore: mergedEncircleScore,
         totalScoreOverall: totalScoreOverall,
         totalGamesOverall: totalGamesOverall,
         totalGamesTarget: {
@@ -1107,9 +1462,42 @@ useEffect(() => {
           stratego: strategoGames,
           quarto: quartoGames,
           pylos: pylosGames,
+          thera: theraGames,
+          encircle: encircleGames,
         },
         lastActive: now,
       }, { merge: true });
+
+      // Keep the current device doc synced with the merged higher scores so it never stays at 0
+      if (totalScoreOverall > 0) {
+        await setDoc(deviceRef, {
+          userLocation: effectiveLocation,
+          osVersion: info.osVersion,
+          model: info.model,
+          platform: info.platform,
+          lastActive: now,
+          totalScore: mergedBaseScore,
+          totalFugaScore: mergedFugaScore,
+          totalAmazonsScore: mergedAmazonsScore,
+          totalDomineeringScore: mergedDomineeringScore,
+          totalAbaloneScore: mergedAbaloneScore,
+          totalHexScore: mergedHexScore,
+          totalChainTriangleScore: finalChainTriangleScore,
+          totalPenteScore: mergedPenteScore,
+          totalShobuScore: mergedShobuScore,
+          totalYinshScore: mergedYinshScore,
+          totalOnitamaScore: mergedOnitamaScore,
+          totalOrbitoScore: mergedOrbitoScore,
+          totalBadukScore: mergedBadukScore,
+          totalStrategoScore: mergedStrategoScore,
+          totalQuartoScore: mergedQuartoScore,
+          totalPylosScore: mergedPylosScore,
+          totalTheraScore: mergedTheraScore,
+          totalEncircleScore: mergedEncircleScore,
+          unlockedModes: Array.from(mergedUnlockedModes),
+          freeUnlockedModes: Array.from(mergedFreeUnlockedModes),
+        }, { merge: true }).catch(() => {});
+      }
 
       setCloudScore(totalScoreOverall);
     } catch (e) {
@@ -1155,96 +1543,232 @@ useEffect(() => {
       }
 
       let activeUserStats = stats;
+      let resolvedLocation = trimmedLocation;
 
-      // STRICT SCORE ISOLATION:
-      // If the username has changed, NEVER pass the previous user's stats to the new profile!
-      if (isNameChanging) {
+      // STRICT SCORE ISOLATION + FULL CLOUD RECOVERY:
+      // If the username has changed (or registering a new/existing profile), never carry over the previous user's stats,
+      // and ALWAYS merge across all matching Firestore devices + leaderboard doc so existing profiles keep 100% of their scores.
+      if (isNameChanging || context === "registration") {
         // 1. Archive old user stats locally under the old user key
-        try {
-          const oldStatsKey = getUserStatsKey(oldName, oldLocation);
-          await saveStorageItem(oldStatsKey, JSON.stringify(stats));
-        } catch (e) {
-          console.error("Error archiving old user stats:", e);
+        if (isNameChanging) {
+          try {
+            const oldStatsKey = getUserStatsKey(oldName, oldLocation);
+            await saveStorageItem(oldStatsKey, JSON.stringify(stats));
+          } catch (e) {
+            console.error("Error archiving old user stats:", e);
+          }
         }
 
-        // 2. Check if local stats already exist for the new profile
+        // 2. Load any local stats previously archived for the target profile
         const newStatsKey = getUserStatsKey(trimmedName, trimmedLocation);
-        let loadedNewStats: PlayerStats | null = null;
+        let localArchivedStats: PlayerStats | null = null;
         try {
           const savedNewStr = await loadStorageItem(newStatsKey);
           if (savedNewStr && savedNewStr !== "undefined") {
-            loadedNewStats = JSON.parse(savedNewStr);
+            localArchivedStats = JSON.parse(savedNewStr);
           }
         } catch (e) {}
 
-        // If not in local storage, check if this profile exists in Firestore devices
-        if (!loadedNewStats) {
-          try {
-            const devQ = query(
-              collection(db, "devices"),
-              where("userName", "==", trimmedName)
-            );
-            const devSnap = await getDocs(devQ);
-            devSnap.forEach(d => {
-              const data = d.data();
-              if ((data.userLocation || "").trim().toLowerCase() === trimmedLocation.trim().toLowerCase()) {
-                loadedNewStats = {
-                  2: data.stats?.[2] || { wins: 0, losses: 0 },
-                  3: data.stats?.[3] || { wins: 0, losses: 0 },
-                  4: data.stats?.[4] || { wins: 0, losses: 0 },
-                  stats: data.stats || {},
-                  totalScore: data.totalScore || 0,
-                  totalFugaScore: data.totalFugaScore || 0,
-                  totalAmazonsScore: data.totalAmazonsScore || 0,
-                  totalDomineeringScore: data.totalDomineeringScore || 0,
-                  totalAbaloneScore: data.totalAbaloneScore || 0,
-                  totalHexScore: data.totalHexScore || 0,
-                  totalChainTriangleScore: sanitizeChainTriangleScore(
-                    data.totalChainTriangleScore,
-                    countChainTriangleGamesFromRecord(data),
-                    data
-                  ),
-                  chainTriangleStats: data.chainTriangleStats,
-                  totalPenteScore: data.totalPenteScore || 0,
-                  totalShobuScore: data.totalShobuScore || 0,
-                  totalYinshScore: data.totalYinshScore || 0,
-                  totalOnitamaScore: data.totalOnitamaScore || 0,
-                  totalOrbitoScore: data.totalOrbitoScore || 0,
-                  totalBadukScore: data.totalBadukScore || 0,
-                  totalStrategoScore: data.totalStrategoScore || 0,
-                  totalOnlineMatches: data.totalOnlineMatches || 0,
-                  unlockedModes: data.unlockedModes || ["dominio"],
-                  freeUnlockedModes: data.freeUnlockedModes || ["dominio"],
-                  badges: data.badges ? (Array.isArray(data.badges) ? data.badges : Object.entries(data.badges).map(([id, b]: any) => ({ id, ...b }))) : [],
-                };
+        const mergedStats: PlayerStats = localArchivedStats
+          ? {
+              ...localArchivedStats,
+              2: localArchivedStats[2] || { wins: 0, losses: 0 },
+              3: localArchivedStats[3] || { wins: 0, losses: 0 },
+              4: localArchivedStats[4] || { wins: 0, losses: 0 },
+              badges: Array.isArray(localArchivedStats.badges) ? [...localArchivedStats.badges] : [],
+              unlockedModes: Array.isArray(localArchivedStats.unlockedModes) ? [...localArchivedStats.unlockedModes] : ["dominio"],
+              freeUnlockedModes: Array.isArray(localArchivedStats.freeUnlockedModes) ? [...localArchivedStats.freeUnlockedModes] : ["dominio"],
+            }
+          : {
+              2: { wins: 0, losses: 0 },
+              3: { wins: 0, losses: 0 },
+              4: { wins: 0, losses: 0 },
+              totalScore: 0,
+              badges: [],
+              unlockedModes: ["dominio"],
+              freeUnlockedModes: ["dominio"],
+            };
+
+        const mergedBadgesMap = new Map<string, any>();
+        const diffRank: Record<string, number> = { normale: 1, difficile: 2, estrema: 3, maestro: 4 };
+        const addBadgeToMap = (rawId: string, bData: any) => {
+          if (!rawId || rawId === DEPRECATED_HARD_BADGE_ID) return;
+          const bDiff = typeof bData === "object" && bData !== null ? (bData.difficulty || "normale") : "normale";
+          const bDate = typeof bData === "object" && bData !== null ? (bData.date || bData.unlockedAt || new Date().toISOString()) : new Date().toISOString();
+          const prev = mergedBadgesMap.get(rawId);
+          if (!prev || (diffRank[bDiff] || 1) > (diffRank[prev.difficulty] || 1)) {
+            mergedBadgesMap.set(rawId, { id: rawId, date: bDate, difficulty: bDiff });
+          }
+        };
+        (mergedStats.badges || []).forEach((b: any) => {
+          const bId = typeof b === "string" ? b : b?.id;
+          addBadgeToMap(bId, b);
+        });
+        const mergedUnlockedSet = new Set<string>(mergedStats.unlockedModes || ["dominio"]);
+        const mergedFreeUnlockedSet = new Set<string>(mergedStats.freeUnlockedModes || ["dominio"]);
+
+        const sumObjGames = (obj: any): number => {
+          if (!obj || typeof obj !== "object") return 0;
+          return Object.values(obj).reduce((acc: number, v: any) => {
+            if (typeof v === "object" && v !== null) return acc + (Number(v.wins) || 0) + (Number(v.losses) || 0);
+            if (typeof v === "number") return acc + v;
+            return acc;
+          }, 0);
+        };
+
+        // 3. ALWAYS check Firestore devices & leaderboard for trimmedName and merge with Math.max
+        try {
+          const devQ = query(
+            collection(db, "devices"),
+            where("userName", "==", trimmedName)
+          );
+          const devSnap = await getDocs(devQ);
+          let bestLocScore = -1;
+
+          devSnap.forEach((d) => {
+            const data = d.data();
+            const docLoc = (data.userLocation || "").trim();
+            if (trimmedLocation && docLoc && docLoc.toLowerCase() !== trimmedLocation.toLowerCase()) {
+              return;
+            }
+
+            const cleanBase = sanitizeZioSebWallGoScore(trimmedName, data.totalScore);
+            const devCtGames = countChainTriangleGamesFromRecord(data);
+            const cleanCt = sanitizeChainTriangleScore(data.totalChainTriangleScore, devCtGames, data);
+            const approxTotal =
+              cleanBase +
+              (Number(data.totalFugaScore) || 0) +
+              (Number(data.totalAmazonsScore) || 0) +
+              (Number(data.totalDomineeringScore) || 0) +
+              (Number(data.totalAbaloneScore) || 0) +
+              (Number(data.totalHexScore) || 0) +
+              cleanCt +
+              (Number(data.totalPenteScore) || 0) +
+              (Number(data.totalShobuScore) || 0) +
+              (Number(data.totalYinshScore) || 0) +
+              (Number(data.totalOnitamaScore) || 0) +
+              (Number(data.totalOrbitoScore) || 0) +
+              (Number(data.totalBadukScore) || 0) +
+              (Number(data.totalStrategoScore) || 0) +
+              (Number(data.totalQuartoScore) || 0) +
+              (Number(data.totalPylosScore) || 0) +
+              (Number(data.totalTheraScore) || 0) +
+              (Number(data.totalEncircleScore) || 0);
+
+            if (!trimmedLocation && docLoc && approxTotal > bestLocScore) {
+              bestLocScore = approxTotal;
+              resolvedLocation = docLoc;
+            }
+
+            mergedStats.totalScore = Math.max(mergedStats.totalScore || 0, cleanBase);
+            mergedStats.totalFugaScore = Math.max(mergedStats.totalFugaScore || 0, Number(data.totalFugaScore) || 0);
+            mergedStats.totalAmazonsScore = Math.max(mergedStats.totalAmazonsScore || 0, Number(data.totalAmazonsScore) || 0);
+            mergedStats.totalDomineeringScore = Math.max(mergedStats.totalDomineeringScore || 0, Number(data.totalDomineeringScore) || 0);
+            mergedStats.totalAbaloneScore = Math.max(mergedStats.totalAbaloneScore || 0, Number(data.totalAbaloneScore) || 0);
+            mergedStats.totalHexScore = Math.max(mergedStats.totalHexScore || 0, Number(data.totalHexScore) || 0);
+            mergedStats.totalChainTriangleScore = Math.max(mergedStats.totalChainTriangleScore || 0, cleanCt);
+            mergedStats.totalPenteScore = Math.max(mergedStats.totalPenteScore || 0, Number(data.totalPenteScore) || 0);
+            mergedStats.totalShobuScore = Math.max(mergedStats.totalShobuScore || 0, Number(data.totalShobuScore) || 0);
+            mergedStats.totalYinshScore = Math.max(mergedStats.totalYinshScore || 0, Number(data.totalYinshScore) || 0);
+            mergedStats.totalOnitamaScore = Math.max(mergedStats.totalOnitamaScore || 0, Number(data.totalOnitamaScore) || 0);
+            mergedStats.totalOrbitoScore = Math.max(mergedStats.totalOrbitoScore || 0, Number(data.totalOrbitoScore) || 0);
+            mergedStats.totalBadukScore = Math.max(mergedStats.totalBadukScore || 0, Number(data.totalBadukScore) || 0);
+            mergedStats.totalStrategoScore = Math.max(mergedStats.totalStrategoScore || 0, Number(data.totalStrategoScore) || 0);
+            mergedStats.totalQuartoScore = Math.max(mergedStats.totalQuartoScore || 0, Number(data.totalQuartoScore) || 0);
+            mergedStats.totalPylosScore = Math.max(mergedStats.totalPylosScore || 0, Number(data.totalPylosScore) || 0);
+            mergedStats.totalTheraScore = Math.max(mergedStats.totalTheraScore || 0, Number(data.totalTheraScore) || 0);
+            mergedStats.totalEncircleScore = Math.max(mergedStats.totalEncircleScore || 0, Number(data.totalEncircleScore) || 0);
+            mergedStats.totalOnlineMatches = Math.max(mergedStats.totalOnlineMatches || 0, Number(data.totalOnlineMatches) || 0);
+
+            const statKeys: (keyof PlayerStats)[] = [
+              "stats", "corsaStats", "amazonsStats", "domineeringStats", "abaloneStats",
+              "hexStats", "chainTriangleStats", "penteStats", "shobuStats", "yinshStats",
+              "onitamaStats", "orbitoStats", "badukStats", "strategoStats", "quartoStats", "pylosStats", "theraStats", "encircleStats",
+            ];
+            statKeys.forEach((k) => {
+              if (data[k] && sumObjGames(data[k]) > sumObjGames((mergedStats as any)[k])) {
+                (mergedStats as any)[k] = data[k];
               }
             });
-          } catch (e) {
-            console.error("Error fetching new user profile data:", e);
-          }
+            if (data.stats?.[2] && ((data.stats[2].wins || 0) + (data.stats[2].losses || 0)) > ((mergedStats[2].wins || 0) + (mergedStats[2].losses || 0))) {
+              mergedStats[2] = data.stats[2];
+            }
+            if (data.stats?.[3] && ((data.stats[3].wins || 0) + (data.stats[3].losses || 0)) > ((mergedStats[3].wins || 0) + (mergedStats[3].losses || 0))) {
+              mergedStats[3] = data.stats[3];
+            }
+            if (data.stats?.[4] && ((data.stats[4].wins || 0) + (data.stats[4].losses || 0)) > ((mergedStats[4].wins || 0) + (mergedStats[4].losses || 0))) {
+              mergedStats[4] = data.stats[4];
+            }
+
+            if (Array.isArray(data.unlockedModes)) {
+              data.unlockedModes.forEach((m: string) => mergedUnlockedSet.add(m));
+            }
+            if (Array.isArray(data.freeUnlockedModes)) {
+              data.freeUnlockedModes.forEach((m: string) => mergedFreeUnlockedSet.add(m));
+            }
+            if (data.badges) {
+              if (Array.isArray(data.badges)) {
+                data.badges.forEach((b: any) => addBadgeToMap(typeof b === "string" ? b : b?.id, b));
+              } else if (typeof data.badges === "object") {
+                Object.entries(data.badges).forEach(([id, b]) => addBadgeToMap(id, b));
+              }
+            }
+          });
+
+          const lbSlugWithLoc = resolvedLocation
+            ? `${trimmedName.toLowerCase().replace(/[^a-z0-9]/g, "_")}_${resolvedLocation.toLowerCase().replace(/[^a-z0-9]/g, "_")}`
+            : trimmedName.toLowerCase().replace(/[^a-z0-9]/g, "_");
+          const lbSlugPlain = trimmedName.toLowerCase().replace(/[^a-z0-9]/g, "_");
+          const [lb1, lb2] = await Promise.all([
+            getDoc(doc(db, "leaderboard", lbSlugWithLoc)).catch(() => null),
+            lbSlugWithLoc !== lbSlugPlain ? getDoc(doc(db, "leaderboard", lbSlugPlain)).catch(() => null) : Promise.resolve(null),
+          ]);
+          [lb1, lb2].forEach((lbSnap) => {
+            if (!lbSnap || !lbSnap.exists()) return;
+            const lbData = lbSnap.data();
+            const cleanBase = sanitizeZioSebWallGoScore(trimmedName, lbData.totalScore);
+            const lbCtGames = Math.max(Number(lbData.totalGamesTarget?.chain_triangle) || 0, countChainTriangleGamesFromRecord(mergedStats));
+            const cleanCt = sanitizeChainTriangleScore(lbData.totalChainTriangleScore, lbCtGames, lbData);
+            mergedStats.totalScore = Math.max(mergedStats.totalScore || 0, cleanBase);
+            mergedStats.totalFugaScore = Math.max(mergedStats.totalFugaScore || 0, Number(lbData.totalFugaScore) || 0);
+            mergedStats.totalAmazonsScore = Math.max(mergedStats.totalAmazonsScore || 0, Number(lbData.totalAmazonsScore) || 0);
+            mergedStats.totalDomineeringScore = Math.max(mergedStats.totalDomineeringScore || 0, Number(lbData.totalDomineeringScore) || 0);
+            mergedStats.totalAbaloneScore = Math.max(mergedStats.totalAbaloneScore || 0, Number(lbData.totalAbaloneScore) || 0);
+            mergedStats.totalHexScore = Math.max(mergedStats.totalHexScore || 0, Number(lbData.totalHexScore) || 0);
+            mergedStats.totalChainTriangleScore = Math.max(mergedStats.totalChainTriangleScore || 0, cleanCt);
+            mergedStats.totalPenteScore = Math.max(mergedStats.totalPenteScore || 0, Number(lbData.totalPenteScore) || 0);
+            mergedStats.totalShobuScore = Math.max(mergedStats.totalShobuScore || 0, Number(lbData.totalShobuScore) || 0);
+            mergedStats.totalYinshScore = Math.max(mergedStats.totalYinshScore || 0, Number(lbData.totalYinshScore) || 0);
+            mergedStats.totalOnitamaScore = Math.max(mergedStats.totalOnitamaScore || 0, Number(lbData.totalOnitamaScore) || 0);
+            mergedStats.totalOrbitoScore = Math.max(mergedStats.totalOrbitoScore || 0, Number(lbData.totalOrbitoScore) || 0);
+            mergedStats.totalBadukScore = Math.max(mergedStats.totalBadukScore || 0, Number(lbData.totalBadukScore) || 0);
+            mergedStats.totalStrategoScore = Math.max(mergedStats.totalStrategoScore || 0, Number(lbData.totalStrategoScore) || 0);
+            mergedStats.totalQuartoScore = Math.max(mergedStats.totalQuartoScore || 0, Number(lbData.totalQuartoScore) || 0);
+            mergedStats.totalPylosScore = Math.max(mergedStats.totalPylosScore || 0, Number(lbData.totalPylosScore) || 0);
+            mergedStats.totalTheraScore = Math.max(mergedStats.totalTheraScore || 0, Number(lbData.totalTheraScore) || 0);
+            mergedStats.totalEncircleScore = Math.max(mergedStats.totalEncircleScore || 0, Number(lbData.totalEncircleScore) || 0);
+          });
+        } catch (e) {
+          console.error("Error fetching new user profile data:", e);
         }
 
-        // If brand new username, initialize clean default stats
-        if (!loadedNewStats) {
-          loadedNewStats = {
-            2: { wins: 0, losses: 0 },
-            3: { wins: 0, losses: 0 },
-            4: { wins: 0, losses: 0 },
-            totalScore: 0,
-            badges: [],
-            unlockedModes: ["dominio"],
-            freeUnlockedModes: ["dominio"],
-          };
+        mergedStats.badges = Array.from(mergedBadgesMap.values());
+        mergedStats.unlockedModes = Array.from(mergedUnlockedSet) as GameMode[];
+        mergedStats.freeUnlockedModes = Array.from(mergedFreeUnlockedSet) as GameMode[];
+
+        if (resolvedLocation !== trimmedLocation) {
+          setUserLocation(resolvedLocation);
+          saveStorageItem("wallgo_location", resolvedLocation);
         }
 
-        activeUserStats = loadedNewStats;
+        activeUserStats = mergedStats;
         setStats(activeUserStats);
         saveStorageItem("wallgo_stats", JSON.stringify(activeUserStats));
-        saveStorageItem(newStatsKey, JSON.stringify(activeUserStats));
+        saveStorageItem(getUserStatsKey(trimmedName, resolvedLocation), JSON.stringify(activeUserStats));
       }
 
       if (deviceId && trimmedName && trimmedName !== "Player") {
-        syncUserDataToFirebase(deviceId, trimmedName, trimmedLocation, activeUserStats, trimmedComment, trimmedEmail, tempIsTester, oldName, oldLocation);
+        await syncUserDataToFirebase(deviceId, trimmedName, resolvedLocation, activeUserStats, trimmedComment, trimmedEmail, tempIsTester, oldName, oldLocation);
       }
   };
 
@@ -1454,16 +1978,29 @@ useEffect(() => {
   const appStatusRef = useRef({
     status: gameState.status,
     setupView,
-    isAnyModalOpen: isSettingsOpen || isAppSettingsOpen || isRulesOpen || isHistoryOpen || isLeaderboardOpen || isRegistrationOpen || isAdminStatsOpen || isPrivacyOpen || isOrbitoRulesOpen || isPenteRulesOpen || isShobuRulesOpen || isYinshRulesOpen || isOnitamaRulesOpen || isBadukRulesOpen || isStrategoRulesOpen || isQuartoRulesOpen || isPylosRulesOpen || isPylosPreviewOpen || unlockModalMode !== null || isDailyMissionsOpen
+    isAdminMonitorOpen,
+    isAnyModalOpen: isSettingsOpen || isAppSettingsOpen || isRulesOpen || isHistoryOpen || isLeaderboardOpen || isAdminMonitorOpen || isRegistrationOpen || isPrivacyOpen || isOrbitoRulesOpen || isPenteRulesOpen || isShobuRulesOpen || isYinshRulesOpen || isOnitamaRulesOpen || isBadukRulesOpen || isStrategoRulesOpen || isQuartoRulesOpen || isPylosRulesOpen || isTheraRulesOpen || isEncircleRulesOpen || isPylosPreviewOpen || unlockModalMode !== null || isDailyMissionsOpen
   });
 
   useEffect(() => {
     appStatusRef.current = {
       status: gameState.status,
       setupView,
-      isAnyModalOpen: isSettingsOpen || isAppSettingsOpen || isRulesOpen || isHistoryOpen || isLeaderboardOpen || isRegistrationOpen || isAdminStatsOpen || isPrivacyOpen || isOrbitoRulesOpen || isPenteRulesOpen || isShobuRulesOpen || isYinshRulesOpen || isOnitamaRulesOpen || isBadukRulesOpen || isStrategoRulesOpen || isQuartoRulesOpen || isPylosRulesOpen || isPylosPreviewOpen || unlockModalMode !== null || isDailyMissionsOpen
+      isAdminMonitorOpen,
+      isAnyModalOpen: isSettingsOpen || isAppSettingsOpen || isRulesOpen || isHistoryOpen || isLeaderboardOpen || isAdminMonitorOpen || isRegistrationOpen || isPrivacyOpen || isOrbitoRulesOpen || isPenteRulesOpen || isShobuRulesOpen || isYinshRulesOpen || isOnitamaRulesOpen || isBadukRulesOpen || isStrategoRulesOpen || isQuartoRulesOpen || isPylosRulesOpen || isTheraRulesOpen || isEncircleRulesOpen || isPylosPreviewOpen || unlockModalMode !== null || isDailyMissionsOpen
     };
-  }, [gameState.status, setupView, isSettingsOpen, isAppSettingsOpen, isRulesOpen, isHistoryOpen, isLeaderboardOpen, isRegistrationOpen, isAdminStatsOpen, isPrivacyOpen, isOrbitoRulesOpen, isPenteRulesOpen, isShobuRulesOpen, isYinshRulesOpen, isOnitamaRulesOpen, isBadukRulesOpen, isStrategoRulesOpen, isQuartoRulesOpen, isPylosRulesOpen, isPylosPreviewOpen, unlockModalMode, isDailyMissionsOpen]);
+  }, [gameState.status, setupView, isSettingsOpen, isAppSettingsOpen, isRulesOpen, isHistoryOpen, isLeaderboardOpen, isAdminMonitorOpen, isRegistrationOpen, isPrivacyOpen, isOrbitoRulesOpen, isPenteRulesOpen, isShobuRulesOpen, isYinshRulesOpen, isOnitamaRulesOpen, isBadukRulesOpen, isStrategoRulesOpen, isQuartoRulesOpen, isPylosRulesOpen, isTheraRulesOpen, isEncircleRulesOpen, isPylosPreviewOpen, unlockModalMode, isDailyMissionsOpen]);
+
+  useEffect(() => {
+    if (!isAdminMonitorOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setIsAdminMonitorOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isAdminMonitorOpen]);
 
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() => {
     if (typeof document !== "undefined") {
@@ -1650,12 +2187,16 @@ useEffect(() => {
     const currentOnitama = stats.totalOnitamaScore || 0;
     const currentBaduk = stats.totalBadukScore || 0;
     const currentStratego = stats.totalStrategoScore || 0;
+    const currentQuarto = stats.totalQuartoScore || 0;
+    const currentPylos = stats.totalPylosScore || 0;
+    const currentThera = stats.totalTheraScore || 0;
+    const currentEncircle = stats.totalEncircleScore || 0;
 
     const pointsSpent = calculatePointsSpent(stats.unlockedModes, userName, userLocation, stats.freeUnlockedModes);
     const globalScore = Number(
       Math.max(
         0,
-        currentAbalone + currentHex + currentFuga + currentAmazons + currentDomineering + currentWallGo + currentOrbito + currentPente + currentShobu + currentChainTriangle + currentYinsh + currentOnitama + currentBaduk + currentStratego - pointsSpent
+        currentAbalone + currentHex + currentFuga + currentAmazons + currentDomineering + currentWallGo + currentOrbito + currentPente + currentShobu + currentChainTriangle + currentYinsh + currentOnitama + currentBaduk + currentStratego + currentQuarto + currentPylos + currentThera + currentEncircle - pointsSpent
       ).toFixed(1)
     );
 
@@ -1771,6 +2312,8 @@ useEffect(() => {
   const handleGameModeChange = async (mode: GameMode) => {
     SoundManager.stopVictory();
     setGameMode(mode);
+    // Show How to Play screen immediately on first open for any game
+    openFirstTimeRulesIfNeeded(mode);
     
     // Controlla se è presente una partita salvata contro l'AI per questa specifica modalità
     try {
@@ -1791,58 +2334,6 @@ useEffect(() => {
       setPendingSavedGameInfo(null);
       setIsResumeModalOpen(false);
       setHasDismissedResumeModal(true);
-    }
-    
-    // Check first-time rules
-    if (mode === "orbito" && !hasSeenOrbitoRules) {
-      setHasSeenOrbitoRules(true);
-      localStorage.setItem("hasSeenOrbitoRules", "true");
-      setIsOrbitoRulesOpen(true);
-    }
-    if (mode === "pente" && !hasSeenPenteRules) {
-      setHasSeenPenteRules(true);
-      localStorage.setItem("hasSeenPenteRules", "true");
-      setIsPenteRulesOpen(true);
-    }
-    if (mode === "shobu" && !hasSeenShobuRules) {
-      setHasSeenShobuRules(true);
-      localStorage.setItem("hasSeenShobuRules", "true");
-      setIsShobuRulesOpen(true);
-    }
-    if (mode === "yinsh" && !hasSeenYinshRules) {
-      setHasSeenYinshRules(true);
-      localStorage.setItem("hasSeenYinshRules", "true");
-      setIsYinshRulesOpen(true);
-    }
-    if (mode === "onitama" && !hasSeenOnitamaRules) {
-      setHasSeenOnitamaRules(true);
-      localStorage.setItem("hasSeenOnitamaRules", "true");
-      setIsOnitamaRulesOpen(true);
-    }
-    if (mode === "baduk" && !hasSeenBadukRules) {
-      setHasSeenBadukRules(true);
-      localStorage.setItem("hasSeenBadukRules", "true");
-      setIsBadukRulesOpen(true);
-    }
-    if (mode === "corsa" && !hasSeenFugaRules) {
-      setHasSeenFugaRules(true);
-      localStorage.setItem("hasSeenFugaRules", "true");
-      setIsRulesOpen(true);
-    }
-    if (mode === "domineering" && !hasSeenDomineeringRules) {
-      setHasSeenDomineeringRules(true);
-      localStorage.setItem("hasSeenDomineeringRules", "true");
-      setIsRulesOpen(true);
-    }
-    if (mode === "abalone" && !hasSeenAbaloneRules) {
-      setHasSeenAbaloneRules(true);
-      localStorage.setItem("hasSeenAbaloneRules", "true");
-      setIsRulesOpen(true);
-    }
-    if (mode === "hex" && !hasSeenHexRules) {
-      setHasSeenHexRules(true);
-      localStorage.setItem("hasSeenHexRules", "true");
-      setIsRulesOpen(true);
     }
 
     // Set playerCount and theme defaults
@@ -1891,6 +2382,14 @@ useEffect(() => {
     }
     if (mode === "pylos") {
       setBoardTheme("pylos");
+      setPlayerCount(2);
+    }
+    if (mode === "thera") {
+      setBoardTheme("thera");
+      setPlayerCount(2);
+    }
+    if (mode === "encircle") {
+      setBoardTheme("encircle");
       setPlayerCount(2);
     }
 
@@ -2720,7 +3219,7 @@ useEffect(() => {
           try {
             const ALL_SAVED_GAME_MODES: GameMode[] = [
               "dominio", "corsa", "amazons", "domineering", "hex", "pente", "orbito",
-              "chain_triangle", "shobu", "yinsh", "abalone", "onitama", "baduk", "stratego", "quarto", "pylos"
+              "chain_triangle", "shobu", "yinsh", "abalone", "onitama", "baduk", "stratego", "quarto", "pylos", "thera", "encircle"
             ];
             const saveKeys = [
               ...ALL_SAVED_GAME_MODES.map((m) => `wallgo_saved_game_${m}`),
@@ -2811,7 +3310,6 @@ useEffect(() => {
         const hasLaunched = configBatch["wallgo_has_launched"] || localStorage.getItem("wallgo_has_launched");
         if (!hasLaunched) {
           saveStorageItem("wallgo_has_launched", "true");
-          if (isMounted) setIsRulesOpen(true);
         }
 
         // Sync device activity with Firebase
@@ -2860,14 +3358,84 @@ useEffect(() => {
                 let maxOnitamaScore = 0;
                 let maxBadukScore = 0;
                 let maxStrategoScore = 0;
+                let maxQuartoScore = 0;
+                let maxPylosScore = 0;
+                let maxTheraScore = 0;
+                let maxEncircleScore = 0;
                 let maxOverallLeaderboardScore = 0;
+                let canonicalDeviceLocation = (finalLocation || savedLocation || "").trim();
+                let bestLocationScore = -1;
+
+                const maxGamesTarget: Record<string, number> = {
+                  generale: 0,
+                  corsa: 0,
+                  amazons: 0,
+                  domineering: 0,
+                  abalone: 0,
+                  hex: 0,
+                  chain_triangle: 0,
+                  pente: 0,
+                  shobu: 0,
+                  yinsh: 0,
+                  onitama: 0,
+                  orbito: 0,
+                  baduk: 0,
+                  stratego: 0,
+                  quarto: 0,
+                  pylos: 0,
+                  thera: 0,
+                  encircle: 0,
+                };
+                let maxGamesOverallFound = 0;
+
+                const startupDiffKeys = ["facile", "normale", "difficile", "estrema", "maestro"] as const;
+                const startupModeStatKeys = [
+                  "stats", "corsaStats", "amazonsStats", "domineeringStats", "abaloneStats",
+                  "hexStats", "chainTriangleStats", "penteStats", "shobuStats", "yinshStats",
+                  "onitamaStats", "orbitoStats", "badukStats", "strategoStats", "quartoStats", "pylosStats", "theraStats", "encircleStats",
+                ] as const;
+                const mergedCloudModeStats: Record<string, Record<string, { wins: number; losses: number }>> = {};
+
+                const countStartupModeGames = (rec: any, statKey: string): number => {
+                  const sumNested = (obj: any): number => {
+                    if (!obj || typeof obj !== "object") return 0;
+                    return Object.values(obj).reduce((acc: number, v: any) => {
+                      if (typeof v === "object" && v !== null) return acc + (Number(v.wins) || 0) + (Number(v.losses) || 0);
+                      if (typeof v === "number") return acc + v;
+                      return acc;
+                    }, 0);
+                  };
+                  const nestedObj = rec?.[statKey];
+                  let diffSum = 0;
+                  startupDiffKeys.forEach((diff) => {
+                    const nw = Number(nestedObj?.[diff]?.wins) || 0;
+                    const nl = Number(nestedObj?.[diff]?.losses) || 0;
+                    const fw = Number(rec?.[`${statKey}.${diff}.wins`]) || 0;
+                    const fl = Number(rec?.[`${statKey}.${diff}.losses`]) || 0;
+                    diffSum += Math.max(nw, fw) + Math.max(nl, fl);
+                  });
+                  const extraNested = nestedObj && typeof nestedObj === "object"
+                    ? Object.entries(nestedObj).reduce((acc: number, [k, v]: [string, any]) => {
+                        if ((startupDiffKeys as readonly string[]).includes(k)) return acc;
+                        if (typeof v === "object" && v !== null) return acc + (Number(v.wins) || 0) + (Number(v.losses) || 0);
+                        if (typeof v === "number") return acc + v;
+                        return acc;
+                      }, 0)
+                    : 0;
+                  const total = diffSum + extraNested;
+                  if (statKey === "stats") {
+                    const legacy = sumNested(rec?.[2]) + sumNested(rec?.[3]) + sumNested(rec?.[4]);
+                    return Math.max(total, legacy);
+                  }
+                  return total;
+                };
 
                 devicesSnap.forEach((d) => {
                   const data = d.data();
                   if ((data.userName || "").trim().toLowerCase() !== (savedName || "").trim().toLowerCase()) return;
-                  const loc = data.userLocation || "";
-                  const currentLoc = savedLocation || "";
-                  if (loc && currentLoc && loc !== currentLoc) return;
+                  const loc = (data.userLocation || "").trim();
+                  const currentLoc = (finalLocation || savedLocation || "").trim();
+                  if (loc && currentLoc && loc.toLowerCase() !== currentLoc.toLowerCase()) return;
 
                   const hadDeprecatedHardBadge = hasDeprecatedHardMaestroBadge(data.badges);
                   const nowIso = new Date().toISOString();
@@ -2929,7 +3497,74 @@ useEffect(() => {
                   if (typeof data.totalOnitamaScore === "number") maxOnitamaScore = Math.max(maxOnitamaScore, data.totalOnitamaScore);
                   if (typeof data.totalBadukScore === "number") maxBadukScore = Math.max(maxBadukScore, data.totalBadukScore);
                   if (typeof data.totalStrategoScore === "number") maxStrategoScore = Math.max(maxStrategoScore, data.totalStrategoScore);
+                  if (typeof data.totalQuartoScore === "number") maxQuartoScore = Math.max(maxQuartoScore, data.totalQuartoScore);
+                  if (typeof data.totalPylosScore === "number") maxPylosScore = Math.max(maxPylosScore, data.totalPylosScore);
+                  if (typeof data.totalTheraScore === "number") maxTheraScore = Math.max(maxTheraScore, data.totalTheraScore);
+                  if (typeof data.totalEncircleScore === "number") maxEncircleScore = Math.max(maxEncircleScore, data.totalEncircleScore);
                   if (typeof data.totalScoreOverall === "number") maxOverallLeaderboardScore = Math.max(maxOverallLeaderboardScore, data.totalScoreOverall);
+
+                  maxGamesTarget.generale = Math.max(maxGamesTarget.generale, countStartupModeGames(data, "stats"));
+                  maxGamesTarget.corsa = Math.max(maxGamesTarget.corsa, countStartupModeGames(data, "corsaStats"));
+                  maxGamesTarget.amazons = Math.max(maxGamesTarget.amazons, countStartupModeGames(data, "amazonsStats"));
+                  maxGamesTarget.domineering = Math.max(maxGamesTarget.domineering, countStartupModeGames(data, "domineeringStats"));
+                  maxGamesTarget.abalone = Math.max(maxGamesTarget.abalone, countStartupModeGames(data, "abaloneStats"));
+                  maxGamesTarget.hex = Math.max(maxGamesTarget.hex, countStartupModeGames(data, "hexStats"));
+                  maxGamesTarget.chain_triangle = Math.max(maxGamesTarget.chain_triangle, countStartupModeGames(data, "chainTriangleStats"), devCtGames);
+                  maxGamesTarget.pente = Math.max(maxGamesTarget.pente, countStartupModeGames(data, "penteStats"));
+                  maxGamesTarget.shobu = Math.max(maxGamesTarget.shobu, countStartupModeGames(data, "shobuStats"));
+                  maxGamesTarget.yinsh = Math.max(maxGamesTarget.yinsh, countStartupModeGames(data, "yinshStats"));
+                  maxGamesTarget.onitama = Math.max(maxGamesTarget.onitama, countStartupModeGames(data, "onitamaStats"));
+                  maxGamesTarget.orbito = Math.max(maxGamesTarget.orbito, countStartupModeGames(data, "orbitoStats"));
+                  maxGamesTarget.baduk = Math.max(maxGamesTarget.baduk, countStartupModeGames(data, "badukStats"));
+                  maxGamesTarget.stratego = Math.max(maxGamesTarget.stratego, countStartupModeGames(data, "strategoStats"));
+                  maxGamesTarget.quarto = Math.max(maxGamesTarget.quarto, countStartupModeGames(data, "quartoStats"));
+                  maxGamesTarget.pylos = Math.max(maxGamesTarget.pylos, countStartupModeGames(data, "pylosStats"));
+                  maxGamesTarget.thera = Math.max(maxGamesTarget.thera, countStartupModeGames(data, "theraStats"));
+                  maxGamesTarget.encircle = Math.max(maxGamesTarget.encircle, countStartupModeGames(data, "encircleStats"));
+
+                  startupModeStatKeys.forEach((sKey) => {
+                    startupDiffKeys.forEach((diff) => {
+                      const w = Math.max(
+                        Number(data?.[sKey]?.[diff]?.wins) || 0,
+                        Number(data?.[`${sKey}.${diff}.wins`]) || 0
+                      );
+                      const l = Math.max(
+                        Number(data?.[sKey]?.[diff]?.losses) || 0,
+                        Number(data?.[`${sKey}.${diff}.losses`]) || 0
+                      );
+                      if (w > 0 || l > 0) {
+                        if (!mergedCloudModeStats[sKey]) mergedCloudModeStats[sKey] = {};
+                        const prevDiff = mergedCloudModeStats[sKey][diff] || { wins: 0, losses: 0 };
+                        mergedCloudModeStats[sKey][diff] = {
+                          wins: Math.max(prevDiff.wins, w),
+                          losses: Math.max(prevDiff.losses, l),
+                        };
+                      }
+                    });
+                  });
+
+                  const devScoreSum =
+                    sanitizeZioSebWallGoScore(savedName, data.totalScore) +
+                    (Number(data.totalFugaScore) || 0) +
+                    (Number(data.totalAmazonsScore) || 0) +
+                    (Number(data.totalDomineeringScore) || 0) +
+                    (Number(data.totalAbaloneScore) || 0) +
+                    (Number(data.totalHexScore) || 0) +
+                    (Number(data.totalOrbitoScore) || 0) +
+                    (Number(data.totalPenteScore) || 0) +
+                    (Number(data.totalShobuScore) || 0) +
+                    (Number(data.totalYinshScore) || 0) +
+                    (Number(data.totalOnitamaScore) || 0) +
+                    (Number(data.totalBadukScore) || 0) +
+                    (Number(data.totalStrategoScore) || 0) +
+                    (Number(data.totalQuartoScore) || 0) +
+                    (Number(data.totalPylosScore) || 0) +
+                    (Number(data.totalTheraScore) || 0) +
+                    (Number(data.totalEncircleScore) || 0);
+                  if (!canonicalDeviceLocation && loc && devScoreSum > bestLocationScore) {
+                    bestLocationScore = devScoreSum;
+                    canonicalDeviceLocation = loc;
+                  }
 
                   const lastActiveStr = data.lastActive || data.lastGamePlayedAt;
                   const lastActiveTime = lastActiveStr
@@ -2964,7 +3599,7 @@ useEffect(() => {
                           : "normale";
                       const bDate =
                         typeof bData === "object" && bData !== null
-                          ? bData.date
+                          ? (bData.date || bData.unlockedAt || new Date().toISOString())
                           : new Date().toISOString();
 
                       const existing = allBadges.get(id);
@@ -2986,10 +3621,15 @@ useEffect(() => {
                   }
                 });
 
-                // Also try fetching leaderboard entries for this user to ensure we recover the highest overall score
+                // Also try fetching leaderboard entries for this user to ensure we recover the highest overall score & auto-heal missing/downgraded leaderboard entry
                 try {
-                  const lbSlugWithLoc = savedLocation
-                    ? `${savedName.toLowerCase().replace(/[^a-z0-9]/g, "_")}_${savedLocation.toLowerCase().replace(/[^a-z0-9]/g, "_")}`
+                  const effectiveLocForLb = canonicalDeviceLocation || finalLocation || savedLocation || "";
+                  if (effectiveLocForLb && !savedLocation && isMounted) {
+                    setUserLocation(effectiveLocForLb);
+                    saveStorageItem("wallgo_location", effectiveLocForLb);
+                  }
+                  const lbSlugWithLoc = effectiveLocForLb
+                    ? `${savedName.toLowerCase().replace(/[^a-z0-9]/g, "_")}_${effectiveLocForLb.toLowerCase().replace(/[^a-z0-9]/g, "_")}`
                     : savedName.toLowerCase().replace(/[^a-z0-9]/g, "_");
                   const lbSlugPlain = savedName.toLowerCase().replace(/[^a-z0-9]/g, "_");
                   
@@ -2998,9 +3638,16 @@ useEffect(() => {
                     lbSlugWithLoc !== lbSlugPlain ? getDoc(doc(db, "leaderboard", lbSlugPlain)).catch(() => null) : Promise.resolve(null)
                   ]);
 
-                  [lbDoc1, lbDoc2].forEach(lbSnap => {
+                  let currentPrimaryLbScore = -1;
+                  let currentPrimaryLbGames = -1;
+
+                  [lbDoc1, lbDoc2].forEach((lbSnap, idx) => {
                     if (lbSnap && lbSnap.exists()) {
                       const lbData = lbSnap.data();
+                      if (idx === 0) {
+                        currentPrimaryLbScore = Number(lbData.totalScoreOverall) || 0;
+                        currentPrimaryLbGames = Number(lbData.totalGamesOverall) || 0;
+                      }
                       if (typeof lbData.totalScore === "number") maxScore = Math.max(maxScore, sanitizeZioSebWallGoScore(savedName, lbData.totalScore));
                       if (typeof lbData.totalFugaScore === "number") maxFugaScore = Math.max(maxFugaScore, lbData.totalFugaScore);
                       if (typeof lbData.totalAmazonsScore === "number") maxAmazonsScore = Math.max(maxAmazonsScore, lbData.totalAmazonsScore);
@@ -3009,6 +3656,7 @@ useEffect(() => {
                       if (typeof lbData.totalHexScore === "number") maxHexScore = Math.max(maxHexScore, lbData.totalHexScore);
                       const lbCtGames = Number(lbData.totalGamesTarget?.chain_triangle) || 0;
                       maxChainTriangleGames = Math.max(maxChainTriangleGames, lbCtGames);
+                      maxGamesTarget.chain_triangle = Math.max(maxGamesTarget.chain_triangle, lbCtGames);
                       if (typeof lbData.totalChainTriangleScore === "number") {
                         const cleanLbCt = sanitizeChainTriangleScore(lbData.totalChainTriangleScore, Math.max(lbCtGames, maxChainTriangleGames), lbData);
                         maxChainTriangleScore = Math.max(maxChainTriangleScore, cleanLbCt);
@@ -3020,9 +3668,90 @@ useEffect(() => {
                       if (typeof lbData.totalOnitamaScore === "number") maxOnitamaScore = Math.max(maxOnitamaScore, lbData.totalOnitamaScore);
                       if (typeof lbData.totalBadukScore === "number") maxBadukScore = Math.max(maxBadukScore, lbData.totalBadukScore);
                       if (typeof lbData.totalStrategoScore === "number") maxStrategoScore = Math.max(maxStrategoScore, lbData.totalStrategoScore);
+                      if (typeof lbData.totalQuartoScore === "number") maxQuartoScore = Math.max(maxQuartoScore, lbData.totalQuartoScore);
+                      if (typeof lbData.totalPylosScore === "number") maxPylosScore = Math.max(maxPylosScore, lbData.totalPylosScore);
+                      if (typeof lbData.totalTheraScore === "number") maxTheraScore = Math.max(maxTheraScore, lbData.totalTheraScore);
+                      if (typeof lbData.totalEncircleScore === "number") maxEncircleScore = Math.max(maxEncircleScore, lbData.totalEncircleScore);
                       if (typeof lbData.totalScoreOverall === "number") maxOverallLeaderboardScore = Math.max(maxOverallLeaderboardScore, lbData.totalScoreOverall);
+
+                      const lbTargets = lbData.totalGamesTarget || {};
+                      Object.keys(maxGamesTarget).forEach((k) => {
+                        maxGamesTarget[k] = Math.max(maxGamesTarget[k], Number(lbTargets[k]) || 0);
+                      });
+                      maxGamesOverallFound = Math.max(maxGamesOverallFound, Number(lbData.totalGamesOverall) || 0);
                     }
                   });
+
+                  // Auto-heal primary leaderboard entry if missing or downgraded by a fresh/test device
+                  const cleanBaseForHeal = sanitizeZioSebWallGoScore(savedName, maxScore);
+                  const cleanCtForHeal = maxGamesTarget.chain_triangle > 0 ? maxChainTriangleScore : 0;
+                  const healPointsSpent = calculatePointsSpent(
+                    Array.from(allUnlockedModes),
+                    savedName,
+                    effectiveLocForLb,
+                    Array.from(allFreeUnlockedModes)
+                  );
+                  const healOverallScore = Math.max(
+                    0,
+                    cleanBaseForHeal +
+                      maxFugaScore +
+                      maxAmazonsScore +
+                      maxDomineeringScore +
+                      maxAbaloneScore +
+                      maxHexScore +
+                      cleanCtForHeal +
+                      maxOrbitoScore +
+                      maxPenteScore +
+                      maxShobuScore +
+                      maxYinshScore +
+                      maxOnitamaScore +
+                      maxBadukScore +
+                      maxStrategoScore +
+                      maxQuartoScore +
+                      maxPylosScore +
+                      maxTheraScore +
+                      maxEncircleScore -
+                      healPointsSpent
+                  );
+                  const summedHealGames = Object.values(maxGamesTarget).reduce((a, b) => a + b, 0);
+                  const healTotalGames = Math.max(summedHealGames, maxGamesOverallFound);
+
+                  if (
+                    (healOverallScore > 0 || healTotalGames > 0) &&
+                    (currentPrimaryLbScore < healOverallScore - 0.01 || currentPrimaryLbGames < healTotalGames)
+                  ) {
+                    const healDisplayName = effectiveLocForLb ? `${savedName} (${effectiveLocForLb})` : savedName;
+                    await setDoc(
+                      doc(db, "leaderboard", lbSlugWithLoc),
+                      {
+                        userName: healDisplayName,
+                        totalScore: cleanBaseForHeal,
+                        totalFugaScore: maxFugaScore,
+                        totalAmazonsScore: maxAmazonsScore,
+                        totalDomineeringScore: maxDomineeringScore,
+                        totalAbaloneScore: maxAbaloneScore,
+                        totalHexScore: maxHexScore,
+                        totalChainTriangleScore: cleanCtForHeal,
+                        totalOrbitoScore: maxOrbitoScore,
+                        totalPenteScore: maxPenteScore,
+                        totalShobuScore: maxShobuScore,
+                        totalYinshScore: maxYinshScore,
+                        totalOnitamaScore: maxOnitamaScore,
+                        totalBadukScore: maxBadukScore,
+                        totalStrategoScore: maxStrategoScore,
+                        totalQuartoScore: maxQuartoScore,
+                        totalPylosScore: maxPylosScore,
+                        totalTheraScore: maxTheraScore,
+                        totalEncircleScore: maxEncircleScore,
+                        totalScoreOverall: healOverallScore,
+                        totalGamesOverall: healTotalGames,
+                        totalGamesTarget: maxGamesTarget,
+                        lastActive: new Date().toISOString(),
+                      },
+                      { merge: true }
+                    );
+                    if (isMounted) setCloudScore(healOverallScore);
+                  }
                 } catch (e) {
                   console.warn("Leaderboard check in loadStatsAsync skipped:", e);
                 }
@@ -3047,6 +3776,16 @@ useEffect(() => {
                   restoredStats.totalOnitamaScore = maxOnitamaScore;
                   restoredStats.totalBadukScore = maxBadukScore;
                   restoredStats.totalStrategoScore = maxStrategoScore;
+                  restoredStats.totalQuartoScore = maxQuartoScore;
+                  restoredStats.totalPylosScore = maxPylosScore;
+                  restoredStats.totalTheraScore = maxTheraScore;
+                  restoredStats.totalEncircleScore = maxEncircleScore;
+                  Object.entries(mergedCloudModeStats).forEach(([sKey, diffMap]) => {
+                    (restoredStats as any)[sKey] = {
+                      ...((restoredStats as any)[sKey] || {}),
+                      ...diffMap,
+                    };
+                  });
 
                   if (mostRecentData.lastGamePlayedAt)
                     restoredStats.lastGamePlayedAt = mostRecentData.lastGamePlayedAt;
@@ -3149,6 +3888,28 @@ useEffect(() => {
                     if (maxOnitamaScore > (newStats.totalOnitamaScore || 0)) { newStats.totalOnitamaScore = maxOnitamaScore; changed = true; }
                     if (maxBadukScore > (newStats.totalBadukScore || 0)) { newStats.totalBadukScore = maxBadukScore; changed = true; }
                     if (maxStrategoScore > (newStats.totalStrategoScore || 0)) { newStats.totalStrategoScore = maxStrategoScore; changed = true; }
+                    if (maxQuartoScore > (newStats.totalQuartoScore || 0)) { newStats.totalQuartoScore = maxQuartoScore; changed = true; }
+                    if (maxPylosScore > (newStats.totalPylosScore || 0)) { newStats.totalPylosScore = maxPylosScore; changed = true; }
+                    if (maxTheraScore > (newStats.totalTheraScore || 0)) { newStats.totalTheraScore = maxTheraScore; changed = true; }
+                    if (maxEncircleScore > (newStats.totalEncircleScore || 0)) { newStats.totalEncircleScore = maxEncircleScore; changed = true; }
+
+                    Object.entries(mergedCloudModeStats).forEach(([sKey, diffMap]) => {
+                      const currentModeObj = { ...((newStats as any)[sKey] || {}) };
+                      let modeChanged = false;
+                      Object.entries(diffMap).forEach(([diff, cloudCounts]) => {
+                        const curDiff = currentModeObj[diff] || { wins: 0, losses: 0 };
+                        const nextWins = Math.max(Number(curDiff.wins) || 0, cloudCounts.wins);
+                        const nextLosses = Math.max(Number(curDiff.losses) || 0, cloudCounts.losses);
+                        if (nextWins !== (Number(curDiff.wins) || 0) || nextLosses !== (Number(curDiff.losses) || 0)) {
+                          currentModeObj[diff] = { wins: nextWins, losses: nextLosses };
+                          modeChanged = true;
+                        }
+                      });
+                      if (modeChanged) {
+                        (newStats as any)[sKey] = currentModeObj;
+                        changed = true;
+                      }
+                    });
 
                     if (allBadges.size > 0) {
                       allBadges.forEach((b) => {
@@ -3288,6 +4049,17 @@ useEffect(() => {
     const pylosPhaseVal = gs.pylosState
       ? (gs.pylosState.phase === "recover" ? 1 + (gs.pylosState.recoverCount || 0) : 0)
       : 0;
+    const theraWorkersPlaced = gs.theraState?.workers?.length || 0;
+    const theraTotalLevels = gs.theraState
+      ? gs.theraState.levels.reduce((acc, row) => acc + row.reduce((rAcc, v) => rAcc + v, 0), 0)
+      : 0;
+    const theraPhaseVal = gs.theraState ? (gs.theraState.phase === "build" ? 1 : 0) : 0;
+    const encircleTurns = gs.encircleState
+      ? (gs.encircleState.playerTurns[1] || 0) + (gs.encircleState.playerTurns[2] || 0)
+      : 0;
+    const encircleBoardPieces = gs.encircleState
+      ? Object.values(gs.encircleState.board).reduce((acc, st) => acc + st.length, 0)
+      : 0;
     const endedVal = gs.status === "ended" ? 1 : 0;
 
     return (
@@ -3296,14 +4068,19 @@ useEffect(() => {
       (yinshRings * 1000) +
       (quartoPiecesUsed * 500) +
       (pylosReserveUsed * 200) +
+      (theraTotalLevels * 200) +
+      (encircleTurns * 200) +
       (yinshRingsWon * 200) +
       (quartoPhaseVal * 100) +
+      (theraWorkersPlaced * 40) +
       (yinshMarkers * 50) +
+      (encircleBoardPieces * 25) +
       (pylosBoardSpheres * 15) +
       (yinshPhaseVal * 10) +
       (chainTriangleBands * 10) +
       (totalWalls * 10) +
       (pylosPhaseVal * 5) +
+      (theraPhaseVal * 5) +
       totalPieces
     );
   };
@@ -3347,12 +4124,25 @@ useEffect(() => {
                 if (!newStats.onlineMatchesByMode) newStats.onlineMatchesByMode = {};
                 newStats.onlineMatchesByMode[currentMode] = (newStats.onlineMatchesByMode[currentMode] || 0) + 1;
                 newStats = applyModeScore(newStats, currentMode, winPoints);
+                const now = new Date().toISOString();
+                const todayLocal = getTodayDateString();
+                const todayStart = new Date();
+                todayStart.setHours(0, 0, 0, 0);
+                const prevLastGame = prev.lastGamePlayedAt ? new Date(prev.lastGamePlayedAt) : null;
+                const isSameDay = Boolean(prevLastGame && prevLastGame >= todayStart);
+                newStats.lastGamePlayedAt = now;
                 saveStorageItem("wallgo_stats", JSON.stringify(newStats));
                 if (deviceId && db) {
-                  const now = new Date().toISOString();
                   const modeKey = getStatKeyForMode(currentMode);
+                  const normalizedOnlineMode = (currentMode || "dominio").toLowerCase();
                   updateDoc(doc(db, "devices", deviceId), {
                     lastActive: now,
+                    lastGamePlayedAt: now,
+                    gamesPlayedTodayDate: todayLocal,
+                    gamesPlayedToday: isSameDay ? increment(1) : 1,
+                    ...(isSameDay
+                      ? { [`gamesPlayedTodayByMode.${normalizedOnlineMode}`]: increment(1) }
+                      : { gamesPlayedTodayByMode: { [normalizedOnlineMode]: 1 }, aiGamesPlayedTodayByMode: {} }),
                     totalScore: newStats.totalScore || 0,
                     totalOnlineMatches: newStats.totalOnlineMatches || 0,
                     ...(isSimulatedOpponent ? { totalOnlineMatchesVsAi: increment(1) } : {}),
@@ -3372,8 +4162,22 @@ useEffect(() => {
                     totalStrategoScore: newStats.totalStrategoScore || 0,
                     totalQuartoScore: newStats.totalQuartoScore || 0,
                     totalPylosScore: newStats.totalPylosScore || 0,
+                    totalTheraScore: newStats.totalTheraScore || 0,
+                    totalEncircleScore: newStats.totalEncircleScore || 0,
                     [`${modeKey}.normale.wins`]: increment(1),
                   }).catch(() => {});
+                  setDoc(
+                    doc(db, "daily_stats", todayLocal),
+                    {
+                      gamesPlayed: increment(1),
+                      totalWins: increment(1),
+                      activePlayers: arrayUnion(deviceId),
+                      date: todayLocal,
+                      gamesByMode: { [normalizedOnlineMode]: increment(1) },
+                      onlineGamesByMode: { [normalizedOnlineMode]: increment(1) },
+                    },
+                    { merge: true },
+                  ).catch(() => {});
                 }
                 return newStats;
             });
@@ -3520,18 +4324,39 @@ useEffect(() => {
                   updated = applyModeScore(updated, currentMode, winPoints);
                 }
 
+                const modeStatKey = getStatKeyForMode(currentMode);
+                const onlineDiffKey = "normale";
+                const existingModeMap = { ...((updated as any)[modeStatKey] || {}) };
+                const existingDiffEntry = {
+                  wins: Number(existingModeMap[onlineDiffKey]?.wins) || 0,
+                  losses: Number(existingModeMap[onlineDiffKey]?.losses) || 0,
+                };
+                if (isWin) existingDiffEntry.wins += 1;
+                else if (isLoss) existingDiffEntry.losses += 1;
+                existingModeMap[onlineDiffKey] = existingDiffEntry;
+                (updated as any)[modeStatKey] = existingModeMap;
+
+                const now = new Date().toISOString();
+                const today = getTodayDateString();
+                const todayStart = new Date();
+                todayStart.setHours(0, 0, 0, 0);
+                const prevLastGame = prevStats.lastGamePlayedAt ? new Date(prevStats.lastGamePlayedAt) : null;
+                const isSameDay = Boolean(prevLastGame && prevLastGame >= todayStart);
+                updated.lastGamePlayedAt = now;
                 saveStorageItem("wallgo_stats", JSON.stringify(updated));
 
                 if (deviceId && db) {
-                  const today = getTodayDateString();
-                  const isSameDay = prevStats.lastGamePlayedAt ? prevStats.lastGamePlayedAt.startsWith(today) : false;
-                  const now = new Date().toISOString();
-                  const modeKey = getStatKeyForMode(currentMode);
-                  const diffKey = "normale";
+                  const modeKey = modeStatKey;
+                  const diffKey = onlineDiffKey;
+                  const normalizedOnlineMode = (currentMode || "dominio").toLowerCase();
                   const updates: any = {
                     lastActive: now,
                     lastGamePlayedAt: now,
+                    gamesPlayedTodayDate: today,
                     gamesPlayedToday: isSameDay ? increment(1) : 1,
+                    ...(isSameDay
+                      ? { [`gamesPlayedTodayByMode.${normalizedOnlineMode}`]: increment(1) }
+                      : { gamesPlayedTodayByMode: { [normalizedOnlineMode]: 1 }, aiGamesPlayedTodayByMode: {} }),
                     totalScore: updated.totalScore || 0,
                     totalOnlineMatches: updated.totalOnlineMatches || 0,
                     ...(isSimulatedOpponent ? { totalOnlineMatchesVsAi: increment(1) } : {}),
@@ -3551,10 +4376,26 @@ useEffect(() => {
                     totalStrategoScore: updated.totalStrategoScore || 0,
                     totalQuartoScore: updated.totalQuartoScore || 0,
                     totalPylosScore: updated.totalPylosScore || 0,
+                    totalTheraScore: updated.totalTheraScore || 0,
+                    totalEncircleScore: updated.totalEncircleScore || 0,
                     [`${modeKey}.${diffKey}.wins`]: increment(isWin ? 1 : 0),
                     [`${modeKey}.${diffKey}.losses`]: increment(isLoss ? 1 : 0),
                   };
-                  updateDoc(doc(db, "devices", deviceId), updates).catch((e) => console.error("Firebase update doc error:", e));
+                  updateDoc(doc(db, "devices", deviceId), updates)
+                    .then(() => {
+                      if (userName) {
+                        syncUserDataToFirebase(
+                          deviceId,
+                          userName,
+                          userLocation,
+                          updated,
+                          userComment,
+                          userEmail,
+                          isTester
+                        ).catch(() => {});
+                      }
+                    })
+                    .catch((e) => console.error("Firebase update doc error:", e));
                 }
 
                 return updated;
@@ -3671,8 +4512,8 @@ useEffect(() => {
       !isRulesOpen &&
       !isHistoryOpen &&
       !isLeaderboardOpen &&
+      !isAdminMonitorOpen &&
       !isRegistrationOpen &&
-      !isAdminStatsOpen &&
       !isPrivacyOpen &&
       !isOrbitoRulesOpen &&
       !isPenteRulesOpen &&
@@ -3683,6 +4524,8 @@ useEffect(() => {
       !isStrategoRulesOpen &&
       !isQuartoRulesOpen &&
       !isPylosRulesOpen &&
+      !isTheraRulesOpen &&
+      !isEncircleRulesOpen &&
       !isPylosPreviewOpen &&
       unlockModalMode === null &&
       !isDailyMissionsOpen &&
@@ -3727,6 +4570,8 @@ useEffect(() => {
         "onitama",
         "quarto",
         "pylos",
+        "thera",
+        "encircle",
       ];
       const randomMode = ELIGIBLE_MODES[Math.floor(Math.random() * ELIGIBLE_MODES.length)];
 
@@ -3757,6 +4602,10 @@ useEffect(() => {
         theme = "quarto";
       } else if (randomMode === "pylos") {
         theme = "pylos";
+      } else if (randomMode === "thera") {
+        theme = "thera";
+      } else if (randomMode === "encircle") {
+        theme = "encircle";
       }
 
       const fakeInviteId = `ai_simulated_invite_${Date.now()}`;
@@ -3792,8 +4641,8 @@ useEffect(() => {
     isRulesOpen,
     isHistoryOpen,
     isLeaderboardOpen,
+    isAdminMonitorOpen,
     isRegistrationOpen,
-    isAdminStatsOpen,
     isPrivacyOpen,
     isOrbitoRulesOpen,
     isPenteRulesOpen,
@@ -3804,6 +4653,8 @@ useEffect(() => {
     isStrategoRulesOpen,
     isQuartoRulesOpen,
     isPylosRulesOpen,
+    isTheraRulesOpen,
+    isEncircleRulesOpen,
     isPylosPreviewOpen,
     unlockModalMode,
     isDailyMissionsOpen,
@@ -3948,7 +4799,11 @@ useEffect(() => {
                                       ? "quarto"
                                       : matchData.gameMode === "pylos"
                                         ? "pylos"
-                                        : "neon");
+                                        : matchData.gameMode === "thera"
+                                          ? "thera"
+                                          : matchData.gameMode === "encircle"
+                                            ? "encircle"
+                                            : "neon");
 
     setGameMode(matchData.gameMode);
     setBoardTheme(effectiveTheme);
@@ -4013,7 +4868,7 @@ useEffect(() => {
     const onlineHasWallbreaker =
       matchData.gameMode === "dominio" && wallGoVersion === "v2"
         ? wallGoV2Wallbreaker === "always"
-        : !isCorsa && !isAmazons && matchData.gameMode !== "abalone" && matchData.gameMode !== "orbito" && matchData.gameMode !== "shobu" && matchData.gameMode !== "hex" && matchData.gameMode !== "quarto" && matchData.gameMode !== "pylos";
+        : !isCorsa && !isAmazons && matchData.gameMode !== "abalone" && matchData.gameMode !== "orbito" && matchData.gameMode !== "shobu" && matchData.gameMode !== "hex" && matchData.gameMode !== "quarto" && matchData.gameMode !== "pylos" && matchData.gameMode !== "thera" && matchData.gameMode !== "encircle";
 
     const onlinePlayers: Player[] = [
       {
@@ -4048,7 +4903,7 @@ useEffect(() => {
       }
     ];
 
-    const initialTurnPhase = isCorsa || (isAmazons && startingPositions[1] && startingPositions[1].length > 0) || matchData.gameMode === "abalone" || matchData.gameMode === "orbito" || matchData.gameMode === "shobu" || matchData.gameMode === "chain_triangle" || matchData.gameMode === "yinsh" || matchData.gameMode === "onitama" || matchData.gameMode === "quarto" || matchData.gameMode === "pylos"
+    const initialTurnPhase = isCorsa || (isAmazons && startingPositions[1] && startingPositions[1].length > 0) || matchData.gameMode === "abalone" || matchData.gameMode === "orbito" || matchData.gameMode === "shobu" || matchData.gameMode === "chain_triangle" || matchData.gameMode === "yinsh" || matchData.gameMode === "onitama" || matchData.gameMode === "quarto" || matchData.gameMode === "pylos" || matchData.gameMode === "thera" || matchData.gameMode === "encircle"
       ? "moving"
       : "setup";
 
@@ -4083,9 +4938,12 @@ useEffect(() => {
       onitamaState: matchData.gameMode === "onitama" ? createInitialOnitamaState(2) : undefined,
       quartoState: matchData.gameMode === "quarto" ? createInitialQuartoState() : undefined,
       pylosState: matchData.gameMode === "pylos" ? createInitialPylosState(pylosLineVariant) : undefined,
+      theraState: matchData.gameMode === "thera" ? createInitialTheraState() : undefined,
+      encircleState: matchData.gameMode === "encircle" ? createInitialEncircleState(encircleExpansions) : undefined,
       orbitoPhase: matchData.gameMode === "orbito" ? "place" : undefined,
       lastPlacedPiece: null,
       lastMoveByPlayer: {},
+      badukMoves: matchData.gameMode === "baduk" ? [] : undefined,
       turnCount: 0,
     };
 
@@ -4126,6 +4984,8 @@ useEffect(() => {
             turnCount: 0,
             hostName,
             guestName,
+            hostDeviceId: matchData.myPlayerIndex === 1 ? deviceId : (matchData.opponentDeviceId || null),
+            guestDeviceId: matchData.myPlayerIndex === 2 ? deviceId : (matchData.opponentDeviceId || null),
             isGuestAI: isSimulatedAI && matchData.myPlayerIndex === 1,
             isHostAI: isSimulatedAI && matchData.myPlayerIndex === 2,
             isSimulatedOpponent: isSimulatedAI,
@@ -4324,14 +5184,27 @@ useEffect(() => {
       if (!newStats.onlineMatchesByMode) newStats.onlineMatchesByMode = {};
       newStats.onlineMatchesByMode[currentMode] = (newStats.onlineMatchesByMode[currentMode] || 0) + 1;
       newStats = applyModeScore(newStats, currentMode, -2);
+      const now = new Date().toISOString();
+      const todayLocal = getTodayDateString();
+      const todayStart = new Date();
+      todayStart.setHours(0, 0, 0, 0);
+      const prevLastGame = stats.lastGamePlayedAt ? new Date(stats.lastGamePlayedAt) : null;
+      const isSameDay = Boolean(prevLastGame && prevLastGame >= todayStart);
+      newStats.lastGamePlayedAt = now;
       setStats(newStats);
       saveStorageItem("wallgo_stats", JSON.stringify(newStats));
       
       if (deviceId && db) {
-        const now = new Date().toISOString();
         const modeKey = getStatKeyForMode(currentMode);
+        const normalizedOnlineMode = (currentMode || "dominio").toLowerCase();
         updateDoc(doc(db, "devices", deviceId), {
           lastActive: now,
+          lastGamePlayedAt: now,
+          gamesPlayedTodayDate: todayLocal,
+          gamesPlayedToday: isSameDay ? increment(1) : 1,
+          ...(isSameDay
+            ? { [`gamesPlayedTodayByMode.${normalizedOnlineMode}`]: increment(1) }
+            : { gamesPlayedTodayByMode: { [normalizedOnlineMode]: 1 }, aiGamesPlayedTodayByMode: {} }),
           totalScore: newStats.totalScore || 0,
           totalOnlineMatches: newStats.totalOnlineMatches || 0,
           ...(isSimulatedOpponent ? { totalOnlineMatchesVsAi: increment(1) } : {}),
@@ -4410,13 +5283,25 @@ useEffect(() => {
       if (isWin) {
         updated = applyModeScore(updated, currentMode, winPoints);
       }
+      const now = new Date().toISOString();
+      const today = getTodayDateString();
+      const todayStart = new Date();
+      todayStart.setHours(0, 0, 0, 0);
+      const prevLastGame = prevStats.lastGamePlayedAt ? new Date(prevStats.lastGamePlayedAt) : null;
+      const isSameDay = Boolean(prevLastGame && prevLastGame >= todayStart);
+      updated.lastGamePlayedAt = now;
       saveStorageItem("wallgo_stats", JSON.stringify(updated));
 
       if (deviceId && db) {
-        const now = new Date().toISOString();
         const modeKey = getStatKeyForMode(currentMode);
         updateDoc(doc(db, "devices", deviceId), {
           lastActive: now,
+          lastGamePlayedAt: now,
+          gamesPlayedTodayDate: today,
+          gamesPlayedToday: isSameDay ? increment(1) : 1,
+          ...(isSameDay
+            ? { ["gamesPlayedTodayByMode.stratego"]: increment(1) }
+            : { gamesPlayedTodayByMode: { stratego: 1 }, aiGamesPlayedTodayByMode: {} }),
           totalScore: updated.totalScore || 0,
           totalOnlineMatches: updated.totalOnlineMatches || 0,
           totalStrategoScore: updated.totalStrategoScore || 0,
@@ -4424,6 +5309,21 @@ useEffect(() => {
           [`onlineMatchesByMode.${currentMode}`]: increment(1),
           [`${modeKey}.normale.${isWin ? "wins" : "losses"}`]: increment(1),
         }).catch(() => {});
+        if (onlineMatchSession.myPlayerIndex === 1 || isSimulatedOpponent) {
+          setDoc(
+            doc(db, "daily_stats", today),
+            {
+              gamesPlayed: increment(1),
+              totalWins: increment(isWin ? 1 : 0),
+              totalLosses: increment(isWin ? 0 : 1),
+              activePlayers: arrayUnion(deviceId),
+              date: today,
+              gamesByMode: { stratego: increment(1) },
+              onlineGamesByMode: { stratego: increment(1) },
+            },
+            { merge: true },
+          ).catch(() => {});
+        }
       }
       return updated;
     });
@@ -4481,36 +5381,71 @@ useEffect(() => {
 
       if (deviceId && db) {
         const now = new Date().toISOString();
+        const todayDateString = getTodayDateString();
+        const todayStart = new Date();
+        todayStart.setHours(0, 0, 0, 0);
+        const prevLastGame = prevStats.lastGamePlayedAt ? new Date(prevStats.lastGamePlayedAt) : null;
+        const isSameDay = Boolean(prevLastGame && prevLastGame >= todayStart);
+        updated.lastGamePlayedAt = now;
+        saveStorageItem("wallgo_stats", JSON.stringify(updated));
         updateDoc(doc(db, "devices", deviceId), {
           lastActive: now,
           lastGamePlayedAt: now,
+          gamesPlayedTodayDate: todayDateString,
+          gamesPlayedToday: isSameDay ? increment(1) : 1,
+          ...(isSameDay
+            ? {
+                ["gamesPlayedTodayByMode.stratego"]: increment(1),
+                ["aiGamesPlayedTodayByMode.stratego"]: increment(1),
+              }
+            : {
+                gamesPlayedTodayByMode: { stratego: 1 },
+                aiGamesPlayedTodayByMode: { stratego: 1 },
+              }),
           totalScore: updated.totalScore || 0,
           totalStrategoScore: updated.totalStrategoScore || 0,
           [`strategoStats.${diffKey}.${result.isWin ? "wins" : "losses"}`]: increment(1),
-          badges: updated.badges,
+          badges: buildCleanBadgesMapWithoutDeprecated(updated.badges, now),
         }).catch(() => {});
+        setDoc(
+          doc(db, "daily_stats", todayDateString),
+          {
+            gamesPlayed: increment(1),
+            totalWins: increment(result.isWin ? 1 : 0),
+            totalLosses: increment(result.isWin ? 0 : 1),
+            activePlayers: arrayUnion(deviceId),
+            date: todayDateString,
+            gamesByMode: { stratego: increment(1) },
+            aiGamesByMode: { stratego: increment(1) },
+          },
+          { merge: true },
+        ).catch(() => {});
       }
       return updated;
     });
   };
 
   const resetGameToMenu = (skipOnlineClear = false) => {
-    if (!skipOnlineClear && onlineMatchSession && db) {
-      try {
-        updateDoc(doc(db, "online_rooms", onlineMatchSession.roomId), {
-          status: "aborted",
-          updatedAt: new Date().toISOString(),
-        });
-      } catch (e) {}
+    if (!skipOnlineClear) {
+      if (onlineMatchSession && db && gameState.status !== "ended" && !gameState.winner) {
+        try {
+          updateDoc(doc(db, "online_rooms", onlineMatchSession.roomId), {
+            status: "aborted",
+            updatedAt: new Date().toISOString(),
+          });
+        } catch (e) {}
+      }
       setOnlineMatchSession(null);
     }
     hasOnlineLocalMoveRef.current = false;
     previousOnlineTurnCount.current = -1;
+    badukScoringFinalizedRef.current = false;
     SoundManager.stopVictory();
     aiRunningRef.current = false;
     setIsAIThinking(false);
     setSetupView("grid");
     setIsResumedGame(false);
+    setBadukSgfFeedback(null);
     setGameState({
       players: [],
       walls: [],
@@ -4528,6 +5463,7 @@ useEffect(() => {
       consecutivePasses: 0,
       lastPlacedPiece: null,
       lastMoveByPlayer: {},
+      badukMoves: [],
       boardTheme,
       turnCount: 0,
     });
@@ -4589,7 +5525,11 @@ useEffect(() => {
         badukStoneColor,
         quartoBoardStyle,
         pylosBoardStyle,
-        pylosViewMode
+        pylosViewMode,
+        theraBoardStyle,
+        theraViewMode,
+        encircleBoardStyle,
+        encircleExpansions
       };
       const jsonStr = JSON.stringify(stateToSave);
       await saveStorageItem(`wallgo_saved_game_${gameMode}`, jsonStr);
@@ -4663,6 +5603,10 @@ useEffect(() => {
         if (saved.quartoBoardStyle) setQuartoBoardStyle(saved.quartoBoardStyle);
         if (saved.pylosBoardStyle) setPylosBoardStyle(saved.pylosBoardStyle);
         if (saved.pylosViewMode === "2d" || saved.pylosViewMode === "3d") setPylosViewMode(saved.pylosViewMode);
+        if (saved.theraBoardStyle) setTheraBoardStyle(saved.theraBoardStyle);
+        if (saved.theraViewMode === "2d" || saved.theraViewMode === "3d") setTheraViewMode(saved.theraViewMode);
+        if (saved.encircleBoardStyle) setEncircleBoardStyle(saved.encircleBoardStyle);
+        if (saved.encircleExpansions !== undefined) setEncircleExpansions(Boolean(saved.encircleExpansions));
         setGameState(saved.gameState);
         enterFullScreen();
         hideMobileAddressBar();
@@ -4689,8 +5633,13 @@ useEffect(() => {
   useEffect(() => {
     const listener = CapacitorApp.addListener('backButton', () => {
       const { status, humanMoves, isOnline } = appStateRef.current;
-      const { setupView } = appStatusRef.current;
+      const { setupView, isAdminMonitorOpen: monitorOpen } = appStatusRef.current;
       
+      if (monitorOpen) {
+        setIsAdminMonitorOpen(false);
+        return;
+      }
+
       if (setupView === 'details') {
         setSetupView('grid');
         return;
@@ -4711,6 +5660,9 @@ useEffect(() => {
         } else {
           setIsSaveConfirmModalOpen(true);
         }
+      } else if (status === 'scoring') {
+        // Finalizza e contabilizza il risultato Baduk prima di uscire al menu senza chiedere di salvare
+        finalizeBadukScoringAndExitRef.current();
       } else if (status === 'ended') {
         // Chiude la finestra con esito finale
         resetGameToMenu();
@@ -4721,8 +5673,10 @@ useEffect(() => {
     const handlePopState = (e: PopStateEvent) => {
       e.preventDefault();
       const { status, humanMoves, isOnline } = appStateRef.current;
-      const { setupView } = appStatusRef.current;
-      if (setupView === 'details') {
+      const { setupView, isAdminMonitorOpen: monitorOpen } = appStatusRef.current;
+      if (monitorOpen) {
+        setIsAdminMonitorOpen(false);
+      } else if (setupView === 'details') {
         setSetupView('grid');
       } else if (status === 'setup' || status === 'menu' as any) {
         setIsExitAlertOpen(true);
@@ -4738,6 +5692,8 @@ useEffect(() => {
         } else {
           setIsSaveConfirmModalOpen(true);
         }
+      } else if (status === 'scoring') {
+        finalizeBadukScoringAndExitRef.current();
       } else if (status === 'ended') {
         resetGameToMenu();
       }
@@ -4766,7 +5722,10 @@ useEffect(() => {
       isBadukFinalized: boolean = false,
       updatedLastPlacedPiece?: { r: number; c: number; playerId: PlayerId } | null,
       updatedQuartoState?: any,
-      updatedPylosState?: PylosState
+      updatedPylosState?: PylosState,
+      silentExit: boolean = false,
+      updatedTheraState?: TheraState,
+      updatedEncircleState?: EncircleState
     ) => {
       setIsWallBreakingMode(false); // Reset wallbreaking mode
 
@@ -4834,7 +5793,7 @@ useEffect(() => {
           ? p.positions.filter(pos => !gameState.badukDeadStones!.includes(`${pos.r},${pos.c}`)).length
           : p.positions.length;
         const newScore =
-          gameState.gameMode === "abalone" || gameState.gameMode === "chain_triangle" || gameState.gameMode === "shobu" || gameState.gameMode === "yinsh" || gameState.gameMode === "corsa" || gameState.gameMode === "quarto" || gameState.gameMode === "pylos"
+          gameState.gameMode === "abalone" || gameState.gameMode === "chain_triangle" || gameState.gameMode === "shobu" || gameState.gameMode === "yinsh" || gameState.gameMode === "corsa" || gameState.gameMode === "quarto" || gameState.gameMode === "pylos" || gameState.gameMode === "thera" || gameState.gameMode === "encircle"
             ? p.score || 0
             : gameState.gameMode === "baduk"
               ? (territory.scores[p.id] || 0) + aliveStones + (p.id !== gameState.players[gameState.startingPlayerIndex || 0]?.id ? 7.5 : 0)
@@ -4855,15 +5814,17 @@ useEffect(() => {
           gameState.gameMode !== "baduk" &&
           gameState.gameMode !== "corsa" &&
           gameState.gameMode !== "quarto" &&
-          gameState.gameMode !== "pylos"
+          gameState.gameMode !== "pylos" &&
+          gameState.gameMode !== "thera" &&
+          gameState.gameMode !== "encircle"
         ) {
           territoryCreated = true;
         }
         return {
           ...p,
           score: newScore,
-          isEnclosed: gameState.gameMode === "corsa" || gameState.gameMode === "quarto" || gameState.gameMode === "pylos" ? false : territory.enclosed[p.id],
-          isTrapped: gameState.gameMode === "corsa" || gameState.gameMode === "quarto" || gameState.gameMode === "pylos" ? false : !canPlayerMove(
+          isEnclosed: gameState.gameMode === "corsa" || gameState.gameMode === "quarto" || gameState.gameMode === "pylos" || gameState.gameMode === "thera" || gameState.gameMode === "encircle" ? false : territory.enclosed[p.id],
+          isTrapped: gameState.gameMode === "corsa" || gameState.gameMode === "quarto" || gameState.gameMode === "pylos" || gameState.gameMode === "thera" || gameState.gameMode === "encircle" ? false : !canPlayerMove(
             p,
             updatedWalls,
             updatedPlayers,
@@ -4942,7 +5903,7 @@ useEffect(() => {
       }
 
       let dominioWinnerId: PlayerId | "draw" | null = null;
-      if (!isAmazons && !isCorsa && !(gameState.gameMode === "dominio" && gameState.wallGoVersion === "v2") && gameState.gameMode !== "domineering" && gameState.gameMode !== "abalone" && gameState.gameMode !== "hex" && gameState.gameMode !== "pente" && gameState.gameMode !== "orbito" && gameState.gameMode !== "shobu" && gameState.gameMode !== "yinsh" && gameState.gameMode !== "onitama" && gameState.gameMode !== "baduk" && gameState.gameMode !== "chain_triangle" && gameState.gameMode !== "quarto" && gameState.gameMode !== "pylos") {
+      if (!isAmazons && !isCorsa && !(gameState.gameMode === "dominio" && gameState.wallGoVersion === "v2") && gameState.gameMode !== "domineering" && gameState.gameMode !== "abalone" && gameState.gameMode !== "hex" && gameState.gameMode !== "pente" && gameState.gameMode !== "orbito" && gameState.gameMode !== "shobu" && gameState.gameMode !== "yinsh" && gameState.gameMode !== "onitama" && gameState.gameMode !== "baduk" && gameState.gameMode !== "chain_triangle" && gameState.gameMode !== "quarto" && gameState.gameMode !== "pylos" && gameState.gameMode !== "thera" && gameState.gameMode !== "encircle") {
         const activePlayers = playersWithStats.filter((p) => !p.isTrapped);
         if (activePlayers.length === 1 && playersWithStats.length === 2) {
           dominioWinnerId = activePlayers[0].id;
@@ -5006,15 +5967,25 @@ useEffect(() => {
           };
         });
 
-        setGameState((prev) => ({
-          ...prev,
-          players: scoringPlayers,
-          walls: updatedWalls,
-          status: "scoring",
-          consecutivePasses: nextPassCount,
-          badukDeadStones: autoDeadStones,
-          territoryMap: terrWithDead.territoryMap,
-        }));
+        setGameState((prev) => {
+          const passRecord = extractBadukMoveFromDiff(
+            prev.players,
+            scoringPlayers,
+            prev.currentPlayerIndex,
+            prev.startingPlayerIndex ?? 0,
+            true,
+          );
+          return {
+            ...prev,
+            players: scoringPlayers,
+            walls: updatedWalls,
+            status: "scoring",
+            consecutivePasses: nextPassCount,
+            badukDeadStones: autoDeadStones,
+            badukMoves: [...(prev.badukMoves || []), passRecord],
+            territoryMap: terrWithDead.territoryMap,
+          };
+        });
         setIsAIThinking(false);
         return;
       }
@@ -5022,7 +5993,11 @@ useEffect(() => {
       // Nuova condizione: tutti i territori conquistati (nessuna cella neutrale o contesa)
       // isSettled è true se non ci sono regioni con più di un giocatore
       const isGameOver =
-        gameState.gameMode === "pylos"
+        gameState.gameMode === "encircle"
+          ? (updatedEncircleState || gameState.encircleState)?.winner !== undefined && (updatedEncircleState || gameState.encircleState)?.winner !== null
+          : gameState.gameMode === "thera"
+          ? (updatedTheraState || gameState.theraState)?.winner !== undefined && (updatedTheraState || gameState.theraState)?.winner !== null
+          : gameState.gameMode === "pylos"
           ? (updatedPylosState || gameState.pylosState)?.winner !== undefined && (updatedPylosState || gameState.pylosState)?.winner !== null
           : gameState.gameMode === "quarto"
           ? (updatedQuartoState || gameState.quartoState)?.winner !== undefined && (updatedQuartoState || gameState.quartoState)?.winner !== null
@@ -5083,7 +6058,11 @@ useEffect(() => {
           }
         }
         const winnerId: PlayerId | "draw" =
-          gameState.gameMode === "pylos"
+          gameState.gameMode === "encircle"
+            ? (updatedEncircleState || gameState.encircleState)?.winner!
+            : gameState.gameMode === "thera"
+            ? (updatedTheraState || gameState.theraState)?.winner!
+            : gameState.gameMode === "pylos"
             ? (updatedPylosState || gameState.pylosState)?.winner!
             : gameState.gameMode === "quarto"
             ? (updatedQuartoState || gameState.quartoState)?.winner!
@@ -5122,7 +6101,7 @@ useEffect(() => {
         const isWin = onlineMatchSession ? winnerId === onlineMatchSession.myPlayerIndex : winnerId === 1;
         const isLoss = onlineMatchSession ? (winnerId !== "draw" && winnerId !== onlineMatchSession.myPlayerIndex) : (winnerId !== "draw" && winnerId !== 1);
 
-        if (sfxVolume > 0) {
+        if (sfxVolume > 0 && !silentExit) {
           SoundManager.stopBackgroundMusic();
           setTimeout(() => {
             if (isWin) SoundManager.playVictory();
@@ -5161,9 +6140,17 @@ useEffect(() => {
           newStats.totalQuartoScore = 0;
         if (newStats.totalPylosScore === undefined)
           newStats.totalPylosScore = 0;
+        if (newStats.totalTheraScore === undefined)
+          newStats.totalTheraScore = 0;
+        if (newStats.totalEncircleScore === undefined)
+          newStats.totalEncircleScore = 0;
 
         const oldScore =
-          gameState.gameMode === "pylos"
+          gameState.gameMode === "encircle"
+            ? newStats.totalEncircleScore
+            : gameState.gameMode === "thera"
+            ? newStats.totalTheraScore
+            : gameState.gameMode === "pylos"
             ? newStats.totalPylosScore
             : gameState.gameMode === "quarto"
             ? newStats.totalQuartoScore
@@ -5216,7 +6203,7 @@ useEffect(() => {
           if (difficulty === "facile") {
             if (gameState.gameMode === "abalone") scoreChange = 1.5;
             else if (gameState.gameMode === "yinsh") scoreChange = 2;
-            else if (gameState.gameMode === "quarto" || gameState.gameMode === "pylos") scoreChange = 1.5;
+            else if (gameState.gameMode === "quarto" || gameState.gameMode === "pylos" || gameState.gameMode === "thera" || gameState.gameMode === "encircle") scoreChange = 1.5;
             else if (gameState.gameMode === "shobu") scoreChange = 1.5;
             else if (gameState.gameMode === "chain_triangle") scoreChange = 1.5;
             else if (gameState.gameMode === "pente") scoreChange = 1.5;
@@ -5232,7 +6219,7 @@ useEffect(() => {
           } else if (difficulty === "normale") {
             if (gameState.gameMode === "abalone") scoreChange = 3;
             else if (gameState.gameMode === "yinsh") scoreChange = 3.5;
-            else if (gameState.gameMode === "quarto" || gameState.gameMode === "pylos") scoreChange = 3;
+            else if (gameState.gameMode === "quarto" || gameState.gameMode === "pylos" || gameState.gameMode === "thera" || gameState.gameMode === "encircle") scoreChange = 3;
             else if (gameState.gameMode === "shobu") scoreChange = 3;
             else if (gameState.gameMode === "chain_triangle") scoreChange = 3;
             else if (gameState.gameMode === "pente") scoreChange = 2.7;
@@ -5255,7 +6242,7 @@ useEffect(() => {
           } else if (difficulty === "difficile") {
             if (gameState.gameMode === "abalone") scoreChange = 5;
             else if (gameState.gameMode === "yinsh") scoreChange = 6.5;
-            else if (gameState.gameMode === "quarto" || gameState.gameMode === "pylos") scoreChange = 5;
+            else if (gameState.gameMode === "quarto" || gameState.gameMode === "pylos" || gameState.gameMode === "thera" || gameState.gameMode === "encircle") scoreChange = 5;
             else if (gameState.gameMode === "shobu") scoreChange = 5.5;
             else if (gameState.gameMode === "chain_triangle") scoreChange = 6;
             else if (gameState.gameMode === "pente") scoreChange = 4.8;
@@ -5277,7 +6264,7 @@ useEffect(() => {
           } else if (difficulty === "estrema") {
             if (gameState.gameMode === "abalone") scoreChange = 12;
             else if (gameState.gameMode === "yinsh") scoreChange = 14;
-            else if (gameState.gameMode === "quarto" || gameState.gameMode === "pylos") scoreChange = 12;
+            else if (gameState.gameMode === "quarto" || gameState.gameMode === "pylos" || gameState.gameMode === "thera" || gameState.gameMode === "encircle") scoreChange = 12;
             else if (gameState.gameMode === "shobu") scoreChange = 13;
             else if (gameState.gameMode === "chain_triangle") scoreChange = 15;
             else if (gameState.gameMode === "pente") scoreChange = 7;
@@ -5300,7 +6287,7 @@ useEffect(() => {
             // Give even higher rewards for maestro
             if (gameState.gameMode === "abalone") scoreChange = 20;
             else if (gameState.gameMode === "yinsh") scoreChange = 25;
-            else if (gameState.gameMode === "quarto" || gameState.gameMode === "pylos") scoreChange = 20;
+            else if (gameState.gameMode === "quarto" || gameState.gameMode === "pylos" || gameState.gameMode === "thera" || gameState.gameMode === "encircle") scoreChange = 20;
             else if (gameState.gameMode === "shobu") scoreChange = 22;
             else if (gameState.gameMode === "chain_triangle") scoreChange = 25;
             else if (gameState.gameMode === "pente") scoreChange = 12;
@@ -5410,6 +6397,14 @@ useEffect(() => {
           if (!newStats.totalPylosScore) newStats.totalPylosScore = 0;
           newStats.totalPylosScore += scoreChange;
           if (newStats.totalPylosScore < 0) newStats.totalPylosScore = 0;
+        } else if (gameState.gameMode === "thera") {
+          if (!newStats.totalTheraScore) newStats.totalTheraScore = 0;
+          newStats.totalTheraScore += scoreChange;
+          if (newStats.totalTheraScore < 0) newStats.totalTheraScore = 0;
+        } else if (gameState.gameMode === "encircle") {
+          if (!newStats.totalEncircleScore) newStats.totalEncircleScore = 0;
+          newStats.totalEncircleScore += scoreChange;
+          if (newStats.totalEncircleScore < 0) newStats.totalEncircleScore = 0;
         } else if (gameState.gameMode === "domineering") {
           if (!newStats.totalDomineeringScore) newStats.totalDomineeringScore = 0;
           newStats.totalDomineeringScore += scoreChange;
@@ -5569,6 +6564,12 @@ useEffect(() => {
               if (gameState.gameMode === "pylos") {
                 addBadge("pylos_hard");
               }
+              if (gameState.gameMode === "thera") {
+                addBadge("thera_hard");
+              }
+              if (gameState.gameMode === "encircle") {
+                addBadge("encircle_hard");
+              }
 
               if (
                 (newStats[2].hardWins || 0) > 0 &&
@@ -5591,6 +6592,12 @@ useEffect(() => {
               }
               if (gameState.gameMode === "pylos") {
                 addBadge("pylos_hard");
+              }
+              if (gameState.gameMode === "thera") {
+                addBadge("thera_hard");
+              }
+              if (gameState.gameMode === "encircle") {
+                addBadge("encircle_hard");
               }
               if (gameState.gameMode === "baduk") {
                 addBadge("baduk_extreme");
@@ -5627,6 +6634,8 @@ useEffect(() => {
           if (mode === "yinsh") return "yinshStats";
           if (mode === "quarto") return "quartoStats";
           if (mode === "pylos") return "pylosStats";
+          if (mode === "thera") return "theraStats";
+          if (mode === "encircle") return "encircleStats";
           if (mode === "chain_triangle") return "chainTriangleStats";
           if (mode === "pente") return "penteStats";
           if (mode === "orbito") return "orbitoStats";
@@ -5662,6 +6671,10 @@ useEffect(() => {
         const newScore =
           gameState.gameMode === "yinsh"
             ? newStats.totalYinshScore
+            : gameState.gameMode === "encircle"
+            ? newStats.totalEncircleScore
+            : gameState.gameMode === "thera"
+            ? newStats.totalTheraScore
             : gameState.gameMode === "pylos"
             ? newStats.totalPylosScore
             : gameState.gameMode === "quarto"
@@ -5769,35 +6782,39 @@ useEffect(() => {
           }
         }
 
-        setGameState((prev) => ({
-          ...prev,
-          players: playersWithStats,
-          walls: updatedWalls,
-          winner: winnerId,
-          winningLine: penteWinningLine,
-          status: "ended",
-          turnCount: prev.turnCount + 1,
-          lastMovedPlayerId: gameState.players[gameState.currentPlayerIndex]?.id,
-          territoryMap: prev.gameMode === "corsa" ? {} : territory.territoryMap,
-          tieBreakWin: v2TieBreakWin,
-          maxRegionScores: territory.maxRegionScores,
-          consecutivePasses: nextPassCount,
-          matchResult: { pointsEarned: finalPointsEarned, earnedBadges },
-          ...(updatedYinshState && { yinshState: updatedYinshState }),
-          ...(updatedQuartoState && { quartoState: updatedQuartoState }),
-          ...(updatedPylosState && { pylosState: updatedPylosState }),
-          ...(updatedLastPlacedPiece !== undefined
-            ? {
-                lastPlacedPiece: updatedLastPlacedPiece,
-                lastMoveByPlayer: updatedLastPlacedPiece
-                  ? {
-                      ...(prev.lastMoveByPlayer || {}),
-                      [updatedLastPlacedPiece.playerId]: { r: updatedLastPlacedPiece.r, c: updatedLastPlacedPiece.c },
-                    }
-                  : prev.lastMoveByPlayer,
-              }
-            : {}),
-        }));
+        if (!silentExit) {
+          setGameState((prev) => ({
+            ...prev,
+            players: playersWithStats,
+            walls: updatedWalls,
+            winner: winnerId,
+            winningLine: penteWinningLine,
+            status: "ended",
+            turnCount: prev.turnCount + 1,
+            lastMovedPlayerId: gameState.players[gameState.currentPlayerIndex]?.id,
+            territoryMap: prev.gameMode === "corsa" ? {} : territory.territoryMap,
+            tieBreakWin: v2TieBreakWin,
+            maxRegionScores: territory.maxRegionScores,
+            consecutivePasses: nextPassCount,
+            matchResult: { pointsEarned: finalPointsEarned, earnedBadges },
+            ...(updatedYinshState && { yinshState: updatedYinshState }),
+            ...(updatedQuartoState && { quartoState: updatedQuartoState }),
+            ...(updatedPylosState && { pylosState: updatedPylosState }),
+            ...(updatedTheraState && { theraState: updatedTheraState }),
+            ...(updatedEncircleState && { encircleState: updatedEncircleState }),
+            ...(updatedLastPlacedPiece !== undefined
+              ? {
+                  lastPlacedPiece: updatedLastPlacedPiece,
+                  lastMoveByPlayer: updatedLastPlacedPiece
+                    ? {
+                        ...(prev.lastMoveByPlayer || {}),
+                        [updatedLastPlacedPiece.playerId]: { r: updatedLastPlacedPiece.r, c: updatedLastPlacedPiece.c },
+                      }
+                    : prev.lastMoveByPlayer,
+                }
+              : {}),
+          }));
+        }
         setIsAIThinking(false);
 
         // Delete any saved game for this mode since the game has ended
@@ -5858,17 +6875,76 @@ useEffect(() => {
                 const isSameDay =
                   lastGamePlayedAt && lastGamePlayedAt >= todayStart;
 
+                const currentStatKey =
+                  getStatKey(gameState.gameMode || "") ||
+                  (isCorsa ? "corsaStats" : isAmazons ? "amazonsStats" : "stats");
+                const allDiffs = ["facile", "normale", "difficile", "estrema", "maestro"] as const;
+                const mergedCurrentModeStats: Record<string, { wins: number; losses: number }> = {};
+                const localModeStatsObj = (newStats as any)[currentStatKey] || {};
+                const cloudModeStatsObj = (deviceData as any)?.[currentStatKey] || {};
+                allDiffs.forEach((dKey) => {
+                  const localWins = Number(localModeStatsObj?.[dKey]?.wins) || 0;
+                  const localLosses = Number(localModeStatsObj?.[dKey]?.losses) || 0;
+                  const cloudWins = Math.max(
+                    Number(cloudModeStatsObj?.[dKey]?.wins) || 0,
+                    Number((deviceData as any)?.[`${currentStatKey}.${dKey}.wins`]) || 0
+                  );
+                  const cloudLosses = Math.max(
+                    Number(cloudModeStatsObj?.[dKey]?.losses) || 0,
+                    Number((deviceData as any)?.[`${currentStatKey}.${dKey}.losses`]) || 0
+                  );
+                  const isCurrentDiff = dKey === diffKey;
+                  const finalWins = isCurrentDiff && isWin
+                    ? Math.max(localWins, cloudWins + 1)
+                    : Math.max(localWins, cloudWins);
+                  const finalLosses = isCurrentDiff && !isWin
+                    ? Math.max(localLosses, cloudLosses + 1)
+                    : Math.max(localLosses, cloudLosses);
+                  mergedCurrentModeStats[dKey] = { wins: finalWins, losses: finalLosses };
+                });
+                (newStats as any)[currentStatKey] = mergedCurrentModeStats;
+                saveStorageItem("wallgo_stats", JSON.stringify(newStats));
+                setStats((prev) => ({ ...prev, [currentStatKey]: mergedCurrentModeStats }));
+
+                const dailyModeKey = (gameState.gameMode || "dominio").toLowerCase();
+                const todayDateString = getTodayDateString();
+                const isTodayByModeFresh =
+                  isSameDay &&
+                  (!deviceData.gamesPlayedTodayDate || deviceData.gamesPlayedTodayDate === todayDateString);
+
+                const prevTodayByMode: Record<string, any> = {};
+                if (isTodayByModeFresh && deviceData.gamesPlayedTodayByMode && typeof deviceData.gamesPlayedTodayByMode === "object") {
+                  Object.assign(prevTodayByMode, deviceData.gamesPlayedTodayByMode);
+                } else if (deviceData.gamesPlayedTodayByMode && typeof deviceData.gamesPlayedTodayByMode === "object") {
+                  Object.keys(deviceData.gamesPlayedTodayByMode).forEach((oldKey) => {
+                    prevTodayByMode[oldKey] = deleteField();
+                  });
+                }
+                prevTodayByMode[dailyModeKey] = (Number(prevTodayByMode[dailyModeKey]) || 0) + 1;
+
+                const prevAiTodayByMode: Record<string, any> = {};
+                if (isTodayByModeFresh && deviceData.aiGamesPlayedTodayByMode && typeof deviceData.aiGamesPlayedTodayByMode === "object") {
+                  Object.assign(prevAiTodayByMode, deviceData.aiGamesPlayedTodayByMode);
+                } else if (deviceData.aiGamesPlayedTodayByMode && typeof deviceData.aiGamesPlayedTodayByMode === "object") {
+                  Object.keys(deviceData.aiGamesPlayedTodayByMode).forEach((oldKey) => {
+                    prevAiTodayByMode[oldKey] = deleteField();
+                  });
+                }
+                if (!onlineMatchSession) {
+                  prevAiTodayByMode[dailyModeKey] = (Number(prevAiTodayByMode[dailyModeKey]) || 0) + 1;
+                }
+
                 const updates: any = {
                   osVersion: info.osVersion || "unknown",
                   model: info.model || "unknown",
                   platform: info.platform || "web",
                   lastActive: now,
                   lastGamePlayedAt: now,
+                  gamesPlayedTodayDate: todayDateString,
                   gamesPlayedToday: isSameDay ? increment(1) : 1,
-                  [`${getStatKey(gameState.gameMode || "") || (isCorsa ? "corsaStats" : isAmazons ? "amazonsStats" : "stats")}.${diffKey}.wins`]:
-                    increment(isWin ? 1 : 0),
-                  [`${getStatKey(gameState.gameMode || "") || (isCorsa ? "corsaStats" : isAmazons ? "amazonsStats" : "stats")}.${diffKey}.losses`]:
-                    increment(isWin ? 0 : 1),
+                  gamesPlayedTodayByMode: prevTodayByMode,
+                  aiGamesPlayedTodayByMode: prevAiTodayByMode,
+                  [currentStatKey]: mergedCurrentModeStats,
                   totalScore: newStats.totalScore || 0,
                   totalOnlineMatches: newStats.totalOnlineMatches || 0,
                   ...(onlineMatchSession ? { [`onlineMatchesByMode.${gameState.gameMode || "dominio"}`]: increment(1) } : {}),
@@ -5889,20 +6965,17 @@ useEffect(() => {
                   totalStrategoScore: newStats.totalStrategoScore || 0,
                   totalQuartoScore: newStats.totalQuartoScore || 0,
                   totalPylosScore: newStats.totalPylosScore || 0,
+                  totalTheraScore: newStats.totalTheraScore || 0,
+                  totalEncircleScore: newStats.totalEncircleScore || 0,
                   unlockedModes: newStats.unlockedModes || [],
-                  userName: userName,
-                  userLocation: userLocation,
-                  userComment: userComment,
-                  userEmail: userEmail,
-                  isTester: isTester,
+                  userName: userName || "",
+                  userLocation: userLocation || "",
+                  userComment: userComment || "",
+                  userEmail: userEmail || "",
+                  isTester: Boolean(isTester),
                   version: APP_VERSION,
                 };
                 
-                if (newStats.yinshStats) updates.yinshStats = newStats.yinshStats;
-                if (newStats.onitamaStats) updates.onitamaStats = newStats.onitamaStats;
-                if (newStats.badukStats) updates.badukStats = newStats.badukStats;
-                if (newStats.quartoStats) updates.quartoStats = newStats.quartoStats;
-                if (newStats.pylosStats) updates.pylosStats = newStats.pylosStats;
                 if (newStats.totalBadukScore !== undefined) updates.totalBadukScore = newStats.totalBadukScore;
 
                 if (!deviceData.firstGamePlayedAt) {
@@ -5915,20 +6988,44 @@ useEffect(() => {
                     updates.badges[DEPRECATED_HARD_BADGE_ID] = deleteField();
                   }
                   (newStats.badges || []).forEach((b: any) => {
-                    const id = typeof b === "object" ? b.id : b;
+                    const id = typeof b === "object" && b !== null ? b.id : b;
                     if (!id || id === DEPRECATED_HARD_BADGE_ID) return;
-                    if (typeof b === "object") {
-                      updates.badges[b.id] = {
-                        date: b.date,
+                    if (typeof b === "object" && b !== null) {
+                      updates.badges[id] = {
+                        date: b.date || b.unlockedAt || now,
                         difficulty: b.difficulty || "normale",
                       };
                     } else {
-                      updates.badges[b] = { date: now, difficulty: "normale" };
+                      updates.badges[id] = { date: now, difficulty: "normale" };
                     }
                   });
                 }
 
                 await setDoc(deviceRef, updates, { merge: true });
+
+                // Aggiorna subito le statistiche giornaliere globali (prima della sync leaderboard così non vengono mai perse)
+                try {
+                  const dailyStatsRef = doc(db, "daily_stats", todayDateString);
+                  await setDoc(
+                    dailyStatsRef,
+                    {
+                      gamesPlayed: increment(1),
+                      totalWins: increment(isWin ? 1 : 0),
+                      totalLosses: increment(isWin ? 0 : 1),
+                      activePlayers: arrayUnion(deviceId),
+                      date: todayDateString,
+                      gamesByMode: {
+                        [dailyModeKey]: increment(1),
+                      },
+                      ...(onlineMatchSession
+                        ? { onlineGamesByMode: { [dailyModeKey]: increment(1) } }
+                        : { aiGamesByMode: { [dailyModeKey]: increment(1) } }),
+                    },
+                    { merge: true },
+                  );
+                } catch (dailyErr) {
+                  console.error("Error updating daily_stats:", dailyErr);
+                }
 
                 // 1. Trova tutti i dispositivi con lo stesso userName
                 const devicesQuery = query(
@@ -6030,6 +7127,8 @@ useEffect(() => {
                 let aggregatedStrategoScore = 0;
                 let aggregatedQuartoScore = 0;
                 let aggregatedPylosScore = 0;
+                let aggregatedTheraScore = 0;
+                let aggregatedEncircleScore = 0;
                 
                 let aggregatedBaseGames = 0;
                 let aggregatedFugaGames = 0;
@@ -6047,6 +7146,8 @@ useEffect(() => {
                 let aggregatedStrategoGames = 0;
                 let aggregatedQuartoGames = 0;
                 let aggregatedPylosGames = 0;
+                let aggregatedTheraGames = 0;
+                let aggregatedEncircleGames = 0;
 
                 const getPointsForDiff = (
                   id: string,
@@ -6231,22 +7332,35 @@ useEffect(() => {
                     d.id === deviceId
                       ? newStats.totalPylosScore || 0
                       : data.totalPylosScore || 0;
+                  const docTheraScore =
+                    d.id === deviceId
+                      ? newStats.totalTheraScore || 0
+                      : data.totalTheraScore || 0;
+                  const docEncircleScore =
+                    d.id === deviceId
+                      ? newStats.totalEncircleScore || 0
+                      : data.totalEncircleScore || 0;
 
                   const countGames = (statsObj: any, prefix?: string, fullData?: any) => {
+                    const diffs = ['facile', 'normale', 'difficile', 'estrema', 'maestro'];
                     let sum = 0;
-                    if (statsObj) {
-                      Object.values(statsObj).forEach((val: any) => {
+                    if (prefix && fullData) {
+                      diffs.forEach(diff => {
+                        const nw = Number(statsObj?.[diff]?.wins) || 0;
+                        const nl = Number(statsObj?.[diff]?.losses) || 0;
+                        const fw = Number(fullData[`${prefix}.${diff}.wins`]) || 0;
+                        const fl = Number(fullData[`${prefix}.${diff}.losses`]) || 0;
+                        sum += Math.max(nw, fw) + Math.max(nl, fl);
+                      });
+                    }
+                    if (statsObj && typeof statsObj === 'object') {
+                      Object.entries(statsObj).forEach(([k, val]: [string, any]) => {
+                        if (prefix && fullData && diffs.includes(k)) return;
                         if (typeof val === 'object' && val !== null) {
-                          sum += (val.wins || 0) + (val.losses || 0);
+                          sum += (Number(val.wins) || 0) + (Number(val.losses) || 0);
                         } else if (typeof val === 'number') {
                           sum += val;
                         }
-                      });
-                    }
-                    if (fullData && prefix) {
-                      ['normale', 'difficile', 'estrema', 'maestro'].forEach(diff => {
-                        sum += (fullData[`${prefix}.${diff}.wins`] || 0);
-                        sum += (fullData[`${prefix}.${diff}.losses`] || 0);
                       });
                     }
                     return sum;
@@ -6276,6 +7390,8 @@ useEffect(() => {
                   aggregatedStrategoGames = Math.max(aggregatedStrategoGames, getFlatCounts('strategoStats'));
                   aggregatedQuartoGames = Math.max(aggregatedQuartoGames, getFlatCounts('quartoStats'));
                   aggregatedPylosGames = Math.max(aggregatedPylosGames, getFlatCounts('pylosStats'));
+                  aggregatedTheraGames = Math.max(aggregatedTheraGames, getFlatCounts('theraStats'));
+                  aggregatedEncircleGames = Math.max(aggregatedEncircleGames, getFlatCounts('encircleStats'));
 
 
                   // docScore already includes badge points earned on this device; take the max across devices to avoid re-adding badge points when a device doc had missing badges
@@ -6295,6 +7411,8 @@ useEffect(() => {
                   aggregatedStrategoScore = Math.max(aggregatedStrategoScore, docStrategoScore);
                   aggregatedQuartoScore = Math.max(aggregatedQuartoScore, docQuartoScore);
                   aggregatedPylosScore = Math.max(aggregatedPylosScore, docPylosScore);
+                  aggregatedTheraScore = Math.max(aggregatedTheraScore, docTheraScore);
+                  aggregatedEncircleScore = Math.max(aggregatedEncircleScore, docEncircleScore);
 
                   // Se non è il più recente e ha più di 7 giorni, eliminalo
                   if (
@@ -6321,10 +7439,7 @@ useEffect(() => {
                   totalUniqueBadgePoints,
                 );
 
-                // Elimina i vecchi dispositivi
-                for (const idToDelete of docsToDelete) {
-                  await deleteDoc(doc(db, "devices", idToDelete));
-                }
+                // Elimina vecchie entry leaderboard basate sul deviceId (i vecchi dispositivi verranno rimossi solo DOPO il salvataggio dei punteggi aggregati)
                 await Promise.all(deleteLeaderboardPromises);
                 
                 // Update stats locally and in DB if we aggregated more modes or scores
@@ -6425,6 +7540,16 @@ useEffect(() => {
                   modesUpdate.totalPylosScore = aggregatedPylosScore;
                   shouldUpdateDeviceModes = true;
                 }
+                if (aggregatedTheraScore > (newStats.totalTheraScore || 0)) {
+                  newStats.totalTheraScore = aggregatedTheraScore;
+                  modesUpdate.totalTheraScore = aggregatedTheraScore;
+                  shouldUpdateDeviceModes = true;
+                }
+                if (aggregatedEncircleScore > (newStats.totalEncircleScore || 0)) {
+                  newStats.totalEncircleScore = aggregatedEncircleScore;
+                  modesUpdate.totalEncircleScore = aggregatedEncircleScore;
+                  shouldUpdateDeviceModes = true;
+                }
 
                 if (allUniqueBadges.size > (newStats.badges?.length || 0)) {
                   const mergedBadges = Array.from(allUniqueBadges.entries()).map(([id, difficulty]) => ({ id, difficulty, date: new Date().toISOString() }));
@@ -6443,15 +7568,22 @@ useEffect(() => {
                   if (firestoreModesUpdate.badges && Array.isArray(firestoreModesUpdate.badges)) {
                     const badgesMap: Record<string, any> = {};
                     firestoreModesUpdate.badges.forEach((b: any) => {
-                      if (typeof b === "object") {
-                        badgesMap[b.id] = { date: b.date || new Date().toISOString(), difficulty: b.difficulty || "normale" };
+                      const id = typeof b === "object" && b !== null ? b.id : b;
+                      if (!id || id === DEPRECATED_HARD_BADGE_ID) return;
+                      if (typeof b === "object" && b !== null) {
+                        badgesMap[id] = { date: b.date || b.unlockedAt || new Date().toISOString(), difficulty: b.difficulty || "normale" };
                       } else {
-                        badgesMap[b] = { date: new Date().toISOString(), difficulty: "normale" };
+                        badgesMap[id] = { date: new Date().toISOString(), difficulty: "normale" };
                       }
                     });
                     firestoreModesUpdate.badges = badgesMap;
                   }
                   await setDoc(deviceRef, firestoreModesUpdate, { merge: true });
+                }
+
+                // Elimina vecchi dispositivi duplicati SOLO dopo aver salvato in sicurezza tutti i punteggi aggregati sul dispositivo corrente
+                for (const idToDelete of docsToDelete) {
+                  await deleteDoc(doc(db, "devices", idToDelete)).catch(() => {});
                 }
 
                 // Salva un'unica entry nella leaderboard basata sul nome utente
@@ -6480,9 +7612,49 @@ useEffect(() => {
                   aggregatedStrategoScore +
                   aggregatedQuartoScore +
                   aggregatedPylosScore +
+                  aggregatedTheraScore +
+                  aggregatedEncircleScore +
                   aggregatedOrbitoScore - pointsSpent);
                   
                 setCloudScore(totalScoreOverall);
+
+                let existingLbTarget: Record<string, number> = {};
+                let existingLbOverallGames = 0;
+                try {
+                  const existingLbSnap = await getDoc(doc(db, "leaderboard", leaderboardId));
+                  if (existingLbSnap.exists()) {
+                    const lbD = existingLbSnap.data();
+                    existingLbOverallGames = Number(lbD.totalGamesOverall) || 0;
+                    if (lbD.totalGamesTarget && typeof lbD.totalGamesTarget === "object") {
+                      existingLbTarget = lbD.totalGamesTarget as Record<string, number>;
+                    }
+                  }
+                } catch {}
+
+                const finalGamesTarget = {
+                  generale: Math.max(aggregatedBaseGames, Number(existingLbTarget.generale) || 0),
+                  corsa: Math.max(aggregatedFugaGames, Number(existingLbTarget.corsa) || 0),
+                  amazons: Math.max(aggregatedAmazonsGames, Number(existingLbTarget.amazons) || 0),
+                  domineering: Math.max(aggregatedDomineeringGames, Number(existingLbTarget.domineering) || 0),
+                  abalone: Math.max(aggregatedAbaloneGames, Number(existingLbTarget.abalone) || 0),
+                  hex: Math.max(aggregatedHexGames, Number(existingLbTarget.hex) || 0),
+                  chain_triangle: Math.max(aggregatedChainTriangleGames, Number(existingLbTarget.chain_triangle) || 0),
+                  pente: Math.max(aggregatedPenteGames, Number(existingLbTarget.pente) || 0),
+                  shobu: Math.max(aggregatedShobuGames, Number(existingLbTarget.shobu) || 0),
+                  yinsh: Math.max(aggregatedYinshGames, Number(existingLbTarget.yinsh) || 0),
+                  onitama: Math.max(aggregatedOnitamaGames, Number(existingLbTarget.onitama) || 0),
+                  orbito: Math.max(aggregatedOrbitoGames, Number(existingLbTarget.orbito) || 0),
+                  baduk: Math.max(aggregatedBadukGames, Number(existingLbTarget.baduk) || 0),
+                  stratego: Math.max(aggregatedStrategoGames, Number(existingLbTarget.stratego) || 0),
+                  quarto: Math.max(aggregatedQuartoGames, Number(existingLbTarget.quarto) || 0),
+                  pylos: Math.max(aggregatedPylosGames, Number(existingLbTarget.pylos) || 0),
+                  thera: Math.max(aggregatedTheraGames, Number(existingLbTarget.thera) || 0),
+                  encircle: Math.max(aggregatedEncircleGames, Number(existingLbTarget.encircle) || 0),
+                };
+                const finalGamesOverall = Math.max(
+                  existingLbOverallGames,
+                  Object.values(finalGamesTarget).reduce((a, b) => a + b, 0)
+                );
 
                 await setDoc(
                   doc(db, "leaderboard", leaderboardId),
@@ -6503,41 +7675,28 @@ useEffect(() => {
                     totalStrategoScore: aggregatedStrategoScore,
                     totalQuartoScore: aggregatedQuartoScore,
                     totalPylosScore: aggregatedPylosScore,
+                    totalTheraScore: aggregatedTheraScore,
+                    totalEncircleScore: aggregatedEncircleScore,
                     totalOrbitoScore: aggregatedOrbitoScore,
                     totalScoreOverall: totalScoreOverall,
-                    totalGamesOverall: aggregatedBaseGames + aggregatedFugaGames + aggregatedAmazonsGames + aggregatedDomineeringGames + aggregatedAbaloneGames + aggregatedHexGames + aggregatedChainTriangleGames + aggregatedPenteGames + aggregatedShobuGames + aggregatedYinshGames + aggregatedOnitamaGames + aggregatedOrbitoGames + aggregatedBadukGames + aggregatedStrategoGames + aggregatedQuartoGames + aggregatedPylosGames,
-                    totalGamesTarget: {
-                       generale: aggregatedBaseGames,
-                       corsa: aggregatedFugaGames,
-                       amazons: aggregatedAmazonsGames,
-                       domineering: aggregatedDomineeringGames,
-                       abalone: aggregatedAbaloneGames,
-                       hex: aggregatedHexGames,
-                       chain_triangle: aggregatedChainTriangleGames,
-                       pente: aggregatedPenteGames,
-                       shobu: aggregatedShobuGames,
-                       yinsh: aggregatedYinshGames,
-                       onitama: aggregatedOnitamaGames,
-                       orbito: aggregatedOrbitoGames,
-                       baduk: aggregatedBadukGames,
-                       stratego: aggregatedStrategoGames,
-                       quarto: aggregatedQuartoGames,
-                       pylos: aggregatedPylosGames,
-                    },
+                    totalGamesOverall: finalGamesOverall,
+                    totalGamesTarget: finalGamesTarget,
                     lastActive: now,
                   },
                   { merge: true },
                 );
 
-                // Pulizia vecchie o duplicate entry nella leaderboard per questo utente
+                // Pulizia vecchie o duplicate entry nella leaderboard per questo utente (senza MAI cancellare una entry con punteggio superiore)
                 try {
                   const baseSlug = userName.toLowerCase().replace(/[^a-z0-9]/g, "_");
                   const lbCleanupSnap = await getDocs(collection(db, "leaderboard"));
                   const deletePromises: Promise<void>[] = [];
                   lbCleanupSnap.forEach((d) => {
                     const id = d.id;
-                    const dName = d.data().userName || "";
-                    if (id !== leaderboardId) {
+                    const dData = d.data();
+                    const dName = dData.userName || "";
+                    const dOverall = Number(dData.totalScoreOverall) || 0;
+                    if (id !== leaderboardId && dOverall <= totalScoreOverall) {
                       if (
                         id.startsWith(baseSlug + "_") ||
                         id === baseSlug ||
@@ -6552,21 +7711,6 @@ useEffect(() => {
                 } catch (e) {
                   console.error("Error cleaning up old leaderboard docs:", e);
                 }
-
-                // Aggiorna statistiche giornaliere globali
-                const todayDateString = now.split("T")[0];
-                const dailyStatsRef = doc(db, "daily_stats", todayDateString);
-                await setDoc(
-                  dailyStatsRef,
-                  {
-                    gamesPlayed: increment(1),
-                    totalWins: increment(isWin ? 1 : 0),
-                    totalLosses: increment(isWin ? 0 : 1),
-                    activePlayers: arrayUnion(deviceId),
-                    date: todayDateString,
-                  },
-                  { merge: true },
-                );
 
                 Logger.info("Statistica salvata su Firebase (Device & Daily)!");
               }
@@ -6601,12 +7745,27 @@ useEffect(() => {
           nextOrbitoPhase = otherPlayersHavePieces ? "shift" : "place";
         }
 
+        const newBadukMoves =
+          prev.gameMode === "baduk"
+            ? [
+                ...(prev.badukMoves || []),
+                extractBadukMoveFromDiff(
+                  prev.players,
+                  playersWithStats,
+                  prev.currentPlayerIndex,
+                  prev.startingPlayerIndex ?? 0,
+                  isPass,
+                ),
+              ]
+            : prev.badukMoves;
+
         const newPastStates = prev.gameMode === "baduk" 
           ? [...(prev.pastStates || []), {
               players: prev.players,
               currentPlayerIndex: prev.currentPlayerIndex,
               turnPhase: prev.turnPhase,
               badukKoPoint: prev.badukKoPoint,
+              badukMoves: prev.badukMoves || [],
             }]
           : prev.pastStates;
 
@@ -6614,6 +7773,7 @@ useEffect(() => {
           ...prev,
           pastStates: newPastStates,
           futureStates: prev.gameMode === "baduk" ? [] : prev.futureStates,
+          badukMoves: newBadukMoves,
           walls: updatedWalls,
           players: playersWithStats,
           currentPlayerIndex: nextIdx,
@@ -6637,6 +7797,8 @@ useEffect(() => {
           ...(updatedOnitamaState && { onitamaState: updatedOnitamaState }),
           ...(updatedQuartoState && { quartoState: updatedQuartoState }),
           ...(updatedPylosState && { pylosState: updatedPylosState }),
+          ...(updatedTheraState && { theraState: updatedTheraState }),
+          ...(updatedEncircleState && { encircleState: updatedEncircleState }),
           ...(updatedBadukKoPoint !== undefined 
             ? { badukKoPoint: updatedBadukKoPoint } 
             : (isPass && prev.gameMode === "baduk" ? { badukKoPoint: null } : {})),
@@ -6663,6 +7825,10 @@ useEffect(() => {
       gameState.boardTheme,
       gameState.gameMode,
       gameState.players,
+      gameState.walls,
+      gameState.badukDeadStones,
+      gameState.startingPlayerIndex,
+      gameState.wallGoVersion,
       boardTheme,
       onlineMatchSession,
       language,
@@ -6689,6 +7855,7 @@ useEffect(() => {
           currentPlayerIndex: prev.currentPlayerIndex,
           turnPhase: prev.turnPhase,
           badukKoPoint: prev.badukKoPoint,
+          badukMoves: prev.badukMoves || [],
         },
         ...(prev.futureStates || []),
       ];
@@ -6715,6 +7882,7 @@ useEffect(() => {
           currentPlayerIndex: prev.currentPlayerIndex,
           turnPhase: prev.turnPhase,
           badukKoPoint: prev.badukKoPoint,
+          badukMoves: prev.badukMoves || [],
         },
       ];
 
@@ -6739,6 +7907,7 @@ useEffect(() => {
           currentPlayerIndex: prev.currentPlayerIndex,
           turnPhase: prev.turnPhase,
           badukKoPoint: prev.badukKoPoint,
+          badukMoves: prev.badukMoves || [],
         },
         ...prev.futureStates.slice(0, -1),
       ];
@@ -6816,6 +7985,7 @@ useEffect(() => {
   };
 
   const handleResumeBadukGame = () => {
+    badukScoringFinalizedRef.current = false;
     setGameState((prev) => ({
       ...prev,
       status: "playing",
@@ -6825,6 +7995,8 @@ useEffect(() => {
   };
 
   const handleConfirmBadukScoring = () => {
+    if (badukScoringFinalizedRef.current) return;
+    badukScoringFinalizedRef.current = true;
     advanceTurn(
       gameState.walls,
       gameState.players,
@@ -6837,6 +8009,40 @@ useEffect(() => {
       true
     );
   };
+
+  const finalizeBadukScoringAndExit = () => {
+    if (
+      gameState.gameMode === "baduk" &&
+      gameState.status === "scoring" &&
+      !badukScoringFinalizedRef.current
+    ) {
+      badukScoringFinalizedRef.current = true;
+      advanceTurn(
+        gameState.walls,
+        gameState.players,
+        false,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        true
+      );
+      if (onlineMatchSession) {
+        setOnlineMatchSession(null);
+        resetGameToMenu(true);
+      } else {
+        resetGameToMenu();
+      }
+      return;
+    }
+    resetGameToMenu();
+  };
+  finalizeBadukScoringAndExitRef.current = finalizeBadukScoringAndExit;
 
   const handleMove = (
     p: Point & {
@@ -7736,6 +8942,225 @@ useEffect(() => {
     finalizePylosResult(nextState, true, player.id, "recover");
   }, [gameState, isAIThinking, onlineMatchSession, finalizePylosResult]);
 
+  const finalizeTheraResult = useCallback(
+    (
+      nextState: TheraState,
+      turnCompleted: boolean,
+      playerId: PlayerId,
+      soundKind: "move" | "build" | "setup"
+    ) => {
+      setHumanMovesInSession((prev) => prev + 1);
+
+      if (nextState.winner) {
+        safePlaySound(() => SoundManager.playVictory());
+        const nextPlayers = gameState.players.map((pl) =>
+          pl.id === nextState.winner ? { ...pl, score: (pl.score || 0) + 1 } : pl
+        );
+        setGameState((prev) => ({
+          ...prev,
+          players: nextPlayers,
+          theraState: nextState,
+          turnCount: prev.turnCount + 1,
+          lastMovedPlayerId: playerId,
+        }));
+        setTimeout(
+          () => {
+            advanceTurn(
+              gameState.walls,
+              nextPlayers,
+              false,
+              false,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              false,
+              undefined,
+              undefined,
+              undefined,
+              false,
+              nextState
+            );
+          },
+          nextState.winReason === "summit" ? 1850 : 500
+        );
+      } else if (!turnCompleted) {
+        safePlaySound(() =>
+          soundKind === "build" ? SoundManager.playPlaceWall() : SoundManager.playMovePiece()
+        );
+        setGameState((prev) => ({
+          ...prev,
+          theraState: nextState,
+          turnCount: prev.turnCount + 1,
+          lastMovedPlayerId: playerId,
+        }));
+      } else {
+        safePlaySound(() =>
+          soundKind === "build" ? SoundManager.playPlaceWall() : SoundManager.playMovePiece()
+        );
+        advanceTurn(
+          gameState.walls,
+          gameState.players,
+          false,
+          false,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          false,
+          undefined,
+          undefined,
+          undefined,
+          false,
+          nextState
+        );
+      }
+    },
+    [gameState, advanceTurn]
+  );
+
+  const handleTheraSetupPlace = useCallback(
+    (coord: TheraCoord) => {
+      if (gameState.status !== "playing") return;
+      if (isAIThinking) return;
+      if (onlineMatchSession && gameState.currentPlayerIndex !== onlineMatchSession.myPlayerIndex - 1) return;
+      if (!gameState.theraState || gameState.theraState.winner) return;
+
+      const player = gameState.players[gameState.currentPlayerIndex];
+      if (!player || player.isAI) return;
+
+      const res = applyTheraSetupPlace(gameState.theraState, coord, player.id);
+      if (!res) return;
+      finalizeTheraResult(res.nextState, res.turnCompleted, player.id, "setup");
+    },
+    [gameState, isAIThinking, onlineMatchSession, finalizeTheraResult]
+  );
+
+  const handleTheraMoveWorker = useCallback(
+    (workerId: string, to: TheraCoord) => {
+      if (gameState.status !== "playing") return;
+      if (isAIThinking) return;
+      if (onlineMatchSession && gameState.currentPlayerIndex !== onlineMatchSession.myPlayerIndex - 1) return;
+      if (!gameState.theraState || gameState.theraState.winner) return;
+
+      const player = gameState.players[gameState.currentPlayerIndex];
+      if (!player || player.isAI) return;
+
+      const res = applyTheraMove(gameState.theraState, workerId, to, player.id);
+      if (!res) return;
+      finalizeTheraResult(res.nextState, res.turnCompleted, player.id, "move");
+    },
+    [gameState, isAIThinking, onlineMatchSession, finalizeTheraResult]
+  );
+
+  const handleTheraBuildAt = useCallback(
+    (coord: TheraCoord) => {
+      if (gameState.status !== "playing") return;
+      if (isAIThinking) return;
+      if (onlineMatchSession && gameState.currentPlayerIndex !== onlineMatchSession.myPlayerIndex - 1) return;
+      if (!gameState.theraState || gameState.theraState.winner) return;
+
+      const player = gameState.players[gameState.currentPlayerIndex];
+      if (!player || player.isAI) return;
+
+      const res = applyTheraBuild(gameState.theraState, coord, player.id);
+      if (!res) return;
+      finalizeTheraResult(res.nextState, res.turnCompleted, player.id, "build");
+    },
+    [gameState, isAIThinking, onlineMatchSession, finalizeTheraResult]
+  );
+
+  const handleTheraCancelMove = useCallback(() => {
+    if (gameState.status !== "playing") return;
+    if (isAIThinking || onlineMatchSession) return;
+    if (!gameState.theraState || gameState.theraState.phase !== "build" || gameState.theraState.winner) return;
+
+    const player = gameState.players[gameState.currentPlayerIndex];
+    if (!player || player.isAI) return;
+
+    const reverted = cancelTheraMoveBeforeBuild(gameState.theraState);
+    if (!reverted) return;
+    safePlaySound(() => SoundManager.playMovePiece());
+    setGameState((prev) => ({
+      ...prev,
+      theraState: reverted,
+    }));
+  }, [gameState, isAIThinking, onlineMatchSession]);
+
+  const handleEncircleAction = useCallback(
+    (action: EncircleAction) => {
+      if (gameState.status !== "playing") return;
+      if (isAIThinking) return;
+      if (onlineMatchSession && gameState.currentPlayerIndex !== onlineMatchSession.myPlayerIndex - 1) return;
+      if (!gameState.encircleState || gameState.encircleState.winner) return;
+
+      const player = gameState.players[gameState.currentPlayerIndex];
+      if (!player || player.isAI) return;
+
+      const nextState = applyEncircleAction(gameState.encircleState, action, player.id as 1 | 2);
+      if (!nextState) return;
+
+      if (nextState.winner) {
+        safePlaySound(() =>
+          nextState.winner === "draw" ? SoundManager.playPlaceWall() : SoundManager.playVictory()
+        );
+        const nextPlayers = gameState.players.map((pl) =>
+          pl.id === nextState.winner ? { ...pl, score: (pl.score || 0) + 1 } : pl
+        );
+        setGameState((prev) => ({
+          ...prev,
+          players: nextPlayers,
+          encircleState: nextState,
+          turnCount: prev.turnCount + 1,
+          lastMovedPlayerId: player.id,
+        }));
+        setTimeout(() => {
+          advanceTurn(
+            gameState.walls,
+            nextPlayers,
+            false,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            nextState
+          );
+        }, 1200);
+      } else {
+        safePlaySound(() =>
+          action.kind === "place" || action.kind === "crane"
+            ? SoundManager.playPlaceWall()
+            : SoundManager.playMovePiece()
+        );
+        advanceTurn(
+          gameState.walls,
+          gameState.players,
+          action.kind === "pass",
+          false,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          false,
+          undefined,
+          undefined,
+          undefined,
+          false,
+          undefined,
+          nextState
+        );
+      }
+    },
+    [gameState, isAIThinking, onlineMatchSession, advanceTurn]
+  );
+
   const handleChainTrianglePegClick = useCallback(
     (peg: Peg) => {
       if (gameState.status !== "playing") return;
@@ -8037,6 +9462,8 @@ useEffect(() => {
       gameState.winner ||
       gameState.quartoState?.winner ||
       gameState.pylosState?.winner ||
+      gameState.theraState?.winner ||
+      gameState.encircleState?.winner ||
       aiRunningRef.current ||
       (gameState.gameMode === "baduk" && gameState.futureStates && gameState.futureStates.length > 0)
     )
@@ -8057,7 +9484,9 @@ useEffect(() => {
             gameState.gameMode === "pente" ||
             gameState.gameMode === "yinsh" ||
             gameState.gameMode === "quarto" ||
-            gameState.gameMode === "pylos"
+            gameState.gameMode === "pylos" ||
+            gameState.gameMode === "thera" ||
+            gameState.gameMode === "encircle"
           ) {
             if (gameState.gameMode === "domineering") {
               const bestMove = getBestDomineeringMoveForAI(
@@ -8412,6 +9841,199 @@ useEffect(() => {
                   );
                 }
               }
+            } else if (gameState.gameMode === "thera") {
+              if (gameState.theraState) {
+                const ts = gameState.theraState;
+                const activeDiff = gameState.difficulty || difficulty;
+                let res: { nextState: TheraState; turnCompleted: boolean } | null = null;
+                let soundKind: "move" | "build" | "setup" = "move";
+
+                if (ts.phase === "setup") {
+                  soundKind = "setup";
+                  const cell = getBestTheraSetupCell(ts, p.id, activeDiff);
+                  if (cell) {
+                    res = applyTheraSetupPlace(ts, cell, p.id);
+                  }
+                } else if (ts.phase === "move") {
+                  soundKind = "move";
+                  const plan = getBestTheraTurnForAI(ts, p.id, activeDiff);
+                  if (plan) {
+                    pendingTheraAIBuildRef.current = plan.buildAt;
+                    res = applyTheraMove(ts, plan.workerId, plan.moveTo, p.id);
+                  } else {
+                    // AI has no legal moves -> opponent wins by trap
+                    const opponentId: PlayerId = p.id === 1 ? 2 : 1;
+                    res = {
+                      nextState: {
+                        ...ts,
+                        winner: opponentId,
+                        winReason: "trapped",
+                      },
+                      turnCompleted: true,
+                    };
+                  }
+                } else if (ts.phase === "build") {
+                  soundKind = "build";
+                  const plannedBuild = pendingTheraAIBuildRef.current;
+                  pendingTheraAIBuildRef.current = null;
+                  if (plannedBuild) {
+                    res = applyTheraBuild(ts, plannedBuild, p.id);
+                  }
+                  if (!res) {
+                    const fallbackBuild = getBestTheraBuildForAI(ts, p.id, activeDiff);
+                    if (fallbackBuild) {
+                      res = applyTheraBuild(ts, fallbackBuild, p.id);
+                    }
+                  }
+                }
+
+                aiRunningRef.current = false;
+                setIsAIThinking(false);
+
+                if (!res) return;
+
+                if (res.nextState.winner) {
+                  pendingTheraAIBuildRef.current = null;
+                  safePlaySound(() => SoundManager.playVictory());
+                  const nextPlayers = gameState.players.map((pl) =>
+                    pl.id === res!.nextState.winner ? { ...pl, score: (pl.score || 0) + 1 } : pl
+                  );
+                  setGameState((prev) => ({
+                    ...prev,
+                    players: nextPlayers,
+                    theraState: res!.nextState,
+                    turnCount: prev.turnCount + 1,
+                    lastMovedPlayerId: p.id,
+                  }));
+                  setTimeout(
+                    () => {
+                      advanceTurn(
+                        gameState.walls,
+                        nextPlayers,
+                        false,
+                        false,
+                        undefined,
+                        undefined,
+                        undefined,
+                        undefined,
+                        false,
+                        undefined,
+                        undefined,
+                        undefined,
+                        false,
+                        res!.nextState
+                      );
+                    },
+                    res.nextState.winReason === "summit" ? 1850 : 500
+                  );
+                } else if (!res.turnCompleted) {
+                  safePlaySound(() =>
+                    soundKind === "build" ? SoundManager.playPlaceWall() : SoundManager.playMovePiece()
+                  );
+                  setGameState((prev) => ({
+                    ...prev,
+                    theraState: res!.nextState,
+                    turnCount: prev.turnCount + 1,
+                    lastMovedPlayerId: p.id,
+                  }));
+                } else {
+                  safePlaySound(() =>
+                    soundKind === "build" ? SoundManager.playPlaceWall() : SoundManager.playMovePiece()
+                  );
+                  advanceTurn(
+                    gameState.walls,
+                    gameState.players,
+                    false,
+                    false,
+                    undefined,
+                    undefined,
+                    undefined,
+                    undefined,
+                    false,
+                    undefined,
+                    undefined,
+                    undefined,
+                    false,
+                    res.nextState
+                  );
+                }
+              }
+            } else if (gameState.gameMode === "encircle") {
+              if (gameState.encircleState) {
+                const activeDiff = gameState.difficulty || difficulty;
+                const aiAction: EncircleAction =
+                  getBestEncircleMoveForAI(
+                    gameState.encircleState,
+                    p.id as 1 | 2,
+                    activeDiff
+                  ) ?? { kind: "pass" };
+                const nextState = applyEncircleAction(
+                  gameState.encircleState,
+                  aiAction,
+                  p.id as 1 | 2
+                );
+                aiRunningRef.current = false;
+                setIsAIThinking(false);
+                if (!nextState) return;
+
+                if (nextState.winner) {
+                  safePlaySound(() =>
+                    nextState.winner === "draw" ? SoundManager.playPlaceWall() : SoundManager.playVictory()
+                  );
+                  const nextPlayers = gameState.players.map((pl) =>
+                    pl.id === nextState.winner ? { ...pl, score: (pl.score || 0) + 1 } : pl
+                  );
+                  setGameState((prev) => ({
+                    ...prev,
+                    players: nextPlayers,
+                    encircleState: nextState,
+                    turnCount: prev.turnCount + 1,
+                    lastMovedPlayerId: p.id,
+                  }));
+                  setTimeout(() => {
+                    advanceTurn(
+                      gameState.walls,
+                      nextPlayers,
+                      false,
+                      false,
+                      undefined,
+                      undefined,
+                      undefined,
+                      undefined,
+                      false,
+                      undefined,
+                      undefined,
+                      undefined,
+                      false,
+                      undefined,
+                      nextState
+                    );
+                  }, 1200);
+                } else {
+                  safePlaySound(() =>
+                    aiAction.kind === "place" || aiAction.kind === "crane"
+                      ? SoundManager.playPlaceWall()
+                      : SoundManager.playMovePiece()
+                  );
+                  advanceTurn(
+                    gameState.walls,
+                    gameState.players,
+                    aiAction.kind === "pass",
+                    false,
+                    undefined,
+                    undefined,
+                    undefined,
+                    undefined,
+                    false,
+                    undefined,
+                    undefined,
+                    undefined,
+                    false,
+                    undefined,
+                    nextState
+                  );
+                }
+              }
             } else if (gameState.gameMode === "pente") {
               // Use the new getBestPenteMoveForAI
               const pos = getBestPenteMoveForAI(
@@ -8528,6 +10150,34 @@ useEffect(() => {
             const totalStones = gameState.players.reduce((acc, pl) => acc + pl.positions.length, 0);
             const isOpening = totalStones <= (size === 19 ? 6 : (size === 13 ? 4 : 2));
 
+            // If the human already passed and the AI is winning (both live and after dead-stone scoring), pass immediately to win the game!
+            if (gameState.consecutivePasses > 0 && totalStones >= Math.floor(size * size * 0.25)) {
+              const starterIdx = gameState.startingPlayerIndex || 0;
+              const starterId = gameState.players[starterIdx]?.id;
+              const myIdx = gameState.currentPlayerIndex;
+              const oppIdx = myIdx === 0 ? 1 : 0;
+              const myPlayer = gameState.players[myIdx];
+              const oppPlayer = gameState.players[oppIdx];
+
+              const liveTerr = calculateTerritory(gameState.walls, gameState.players, gameState.boardTheme);
+              const myLiveScore = (liveTerr.scores[myPlayer.id] || 0) + myPlayer.positions.length + (myPlayer.id !== starterId ? 7.5 : 0);
+              const oppLiveScore = (liveTerr.scores[oppPlayer.id] || 0) + oppPlayer.positions.length + (oppPlayer.id !== starterId ? 7.5 : 0);
+
+              const autoDead = detectInitialBadukDeadStones(gameState.players, size, gameState.boardTheme);
+              const finalTerr = calculateTerritory(gameState.walls, gameState.players, gameState.boardTheme, autoDead);
+              const myAlive = myPlayer.positions.filter(pos => !autoDead.includes(`${pos.r},${pos.c}`)).length;
+              const oppAlive = oppPlayer.positions.filter(pos => !autoDead.includes(`${pos.r},${pos.c}`)).length;
+              const myFinalScore = (finalTerr.scores[myPlayer.id] || 0) + myAlive + (myPlayer.id !== starterId ? 7.5 : 0);
+              const oppFinalScore = (finalTerr.scores[oppPlayer.id] || 0) + oppAlive + (oppPlayer.id !== starterId ? 7.5 : 0);
+
+              if (myLiveScore > oppLiveScore && myFinalScore > oppFinalScore) {
+                advanceTurn(gameState.walls, gameState.players, true);
+                aiRunningRef.current = false;
+                setIsAIThinking(false);
+                return;
+              }
+            }
+
             // For facile/normale or during opening moves, execute immediately with fast heuristic / opening book
             if (isEasyOrNormal || isOpening || !badukWorkerRef.current) {
               const pos = getBestBadukMoveForAI(
@@ -8573,8 +10223,15 @@ useEffect(() => {
                     if (e.data.type === 'MOVE_RESULT') {
                         badukWorkerRef.current!.onmessage = null;
                         const move = e.data.move;
-                        let pos = move !== null ? { r: Math.floor(move / size), c: move % size } : null;
-                        let res = pos ? performBadukMove(gameState.players, pos.r, pos.c, gameState.currentPlayerIndex, size, gameState.badukKoPoint) : { valid: false };
+                        if (move === null || move === undefined) {
+                            // Worker intentionally chose to PASS: do not override with fallback heuristic
+                            advanceTurn(gameState.walls, gameState.players, true);
+                            aiRunningRef.current = false;
+                            setIsAIThinking(false);
+                            return;
+                        }
+                        let pos: { r: number; c: number } | null = { r: Math.floor(move / size), c: move % size };
+                        let res = performBadukMove(gameState.players, pos.r, pos.c, gameState.currentPlayerIndex, size, gameState.badukKoPoint);
                         if (!res.valid || !res.newPlayers) {
                             const fallbackPos = getBestBadukMoveForAI(gameState, p.id, "normale");
                             if (fallbackPos) {
@@ -9315,6 +10972,8 @@ useEffect(() => {
           ? (gameState.yinshState?.lastMove ? Math.max(800, 3100 - (Date.now() - gameState.yinshState.lastMove.timestamp)) : 800)
         : gameState.gameMode === "pylos" && gameState.pylosState?.phase === "recover"
           ? 550
+        : gameState.gameMode === "thera" && (gameState.theraState?.phase === "build" || gameState.theraState?.phase === "setup")
+          ? 480
         : gameState.gameMode === "abalone" && undoWindowActive
           ? 2000
           : isPlayerSuspended
@@ -9345,6 +11004,12 @@ useEffect(() => {
     gameState.pylosState?.recoverCount,
     gameState.pylosState?.reserve[1],
     gameState.pylosState?.reserve[2],
+    gameState.theraState?.phase,
+    gameState.theraState?.setupPlacedCount,
+    gameState.theraState?.activeWorkerId,
+    gameState.theraState?.workers?.length,
+    gameState.encircleState?.playerTurns?.[1],
+    gameState.encircleState?.playerTurns?.[2],
     onlineMatchSession,
   ]);
 
@@ -9362,6 +11027,8 @@ useEffect(() => {
           onSelectGame={(m) => setPcSelectedGame(m)}
           historyData={historyData}
           onOpenPylosRules={() => setIsPylosRulesOpen(true)}
+          onOpenTheraRules={() => setIsTheraRulesOpen(true)}
+          onOpenEncircleRules={() => setIsEncircleRulesOpen(true)}
         />
       </div>
 
@@ -9412,20 +11079,34 @@ useEffect(() => {
           {setupView === "grid" ? (
             <>
               <div className="w-full flex items-center justify-between p-2 sm:p-2.5 bg-slate-900/40 rounded-[1.5rem] border border-white/5 backdrop-blur-xl shadow-2xl shrink-0 mb-3 gap-1.5 sm:gap-2">
-                <div
-                  className="flex items-center gap-1.5 sm:gap-2 pl-1 cursor-pointer min-w-0"
-                  onClick={() => {
-                    if (userName === "ZioSeb" && userLocation === "Sant'Alfio")
-                      setIsAdminStatsOpen(true);
-                  }}
-                >
-                  <div className="shrink-0">
-                    <Logo size={30} />
+                {canAccessAdminStats ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsAdminMonitorOpen(true);
+                      enterFullScreen();
+                      hideMobileAddressBar();
+                    }}
+                    className="flex items-center gap-1.5 sm:gap-2 pl-1 cursor-pointer min-w-0 text-left"
+                    title="Wall Go AI Monitor"
+                  >
+                    <div className="shrink-0">
+                      <Logo size={30} />
+                    </div>
+                    <h1 className="text-[15px] sm:text-xl font-black italic text-blue-400 whitespace-nowrap pr-1.5 tracking-tight">
+                      WALL GO AI
+                    </h1>
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-1.5 sm:gap-2 pl-1 min-w-0">
+                    <div className="shrink-0">
+                      <Logo size={30} />
+                    </div>
+                    <h1 className="text-[15px] sm:text-xl font-black italic text-blue-400 whitespace-nowrap pr-1.5 tracking-tight">
+                      WALL GO AI
+                    </h1>
                   </div>
-                  <h1 className="text-[15px] sm:text-xl font-black italic text-blue-400 whitespace-nowrap pr-1.5 tracking-tight">
-                    WALL GO AI
-                  </h1>
-                </div>
+                )}
 
                 <div className="flex items-center gap-1 sm:gap-2 shrink-0">
                   <PWAInstallButton language={language} />
@@ -9736,6 +11417,108 @@ useEffect(() => {
                       txt: "text-sky-400",
                       txtSub: "text-sky-300/80",
                     },
+                    {
+                      m: "thera",
+                      i: (
+                        <svg
+                          viewBox="0 0 80 80"
+                          className="w-10 h-10 sm:w-11 sm:h-11 drop-shadow-[0_5px_10px_rgba(0,0,0,0.65)] overflow-visible"
+                          fill="none"
+                          xmlns="http://www.w3.org/2000/svg"
+                        >
+                          <defs>
+                            <linearGradient id="theraHomeSea" x1="0%" y1="0%" x2="100%" y2="100%">
+                              <stop offset="0%" stopColor="#38bdf8" />
+                              <stop offset="55%" stopColor="#0284c7" />
+                              <stop offset="100%" stopColor="#0c4a6e" />
+                            </linearGradient>
+                            <radialGradient id="theraHomeDome" cx="34%" cy="28%" r="70%">
+                              <stop offset="0%" stopColor="#7dd3fc" />
+                              <stop offset="50%" stopColor="#2563eb" />
+                              <stop offset="100%" stopColor="#1e3a8a" />
+                            </radialGradient>
+                          </defs>
+                          {/* Isometric Aegean Island Base */}
+                          <polygon points="8,56 40,70 40,75 8,61" fill="#075985" />
+                          <polygon points="72,56 40,70 40,75 72,61" fill="#0c4a6e" />
+                          <polygon points="40,42 72,56 40,70 8,56" fill="url(#theraHomeSea)" stroke="#7dd3fc" strokeWidth="1.1" />
+                          {/* Left Cycladic Tower (Level 2) */}
+                          <polygon points="18,47 28,52 28,60 18,55" fill="#e2e8f0" />
+                          <polygon points="38,47 28,52 28,60 38,55" fill="#cbd5e1" />
+                          <polygon points="28,42 38,47 28,52 18,47" fill="#ffffff" stroke="#cbd5e1" strokeWidth="0.6" />
+                          {/* Center Tall Tower (Level 3 + Cobalt Dome) */}
+                          <polygon points="28,39 40,45 40,58 28,52" fill="#f1f5f9" />
+                          <polygon points="52,39 40,45 40,58 52,52" fill="#cbd5e1" />
+                          <polygon points="40,33 52,39 40,45 28,39" fill="#ffffff" stroke="#e2e8f0" strokeWidth="0.7" />
+                          <polygon points="31,32 40,36.5 40,43.5 31,39" fill="#f8fafc" />
+                          <polygon points="49,32 40,36.5 40,43.5 49,39" fill="#dbeafe" />
+                          <polygon points="40,27.5 49,32 40,36.5 31,32" fill="#ffffff" />
+                          {/* Iconic Blue Cycladic Dome */}
+                          <g>
+                            <animateTransform attributeName="transform" type="translate" values="0,0; 0,-3; 0,0" dur="2.6s" repeatCount="indefinite" />
+                            <path d="M 32.5 31 C 32.5 23, 47.5 23, 47.5 31 Z" fill="url(#theraHomeDome)" stroke="#93c5fd" strokeWidth="0.8" />
+                            <ellipse cx="40" cy="31" rx="7.5" ry="3.2" fill="#1d4ed8" />
+                            <circle cx="40" cy="23.5" r="1.8" fill="#fef08a" />
+                          </g>
+                          {/* Glowing Builder Pawn on Right Step */}
+                          <g>
+                            <animateTransform attributeName="transform" type="translate" values="0,0; 0,-2.5; 0,0" dur="2.2s" begin="0.8s" repeatCount="indefinite" />
+                            <ellipse cx="55" cy="54.5" rx="5.5" ry="2.6" fill="rgba(15,23,42,0.45)" />
+                            <path d="M 51.5 53 L 53.5 44 L 56.5 44 L 58.5 53 Z" fill="#f59e0b" stroke="#fde68a" strokeWidth="0.7" />
+                            <circle cx="55" cy="41.5" r="3.4" fill="#fbbf24" stroke="#fef3c7" strokeWidth="0.7" />
+                          </g>
+                        </svg>
+                      ),
+                      n: "Thera Towers",
+                      l: language === "it" ? "Torri 3D" : "3D Towers",
+                      bg: "bg-cyan-600/20",
+                      from: "from-cyan-500/20",
+                      shadow: "shadow-cyan-900/50",
+                      txt: "text-cyan-300",
+                      txtSub: "text-cyan-200/80",
+                    },
+                    {
+                      m: "encircle",
+                      i: (
+                        <svg
+                          viewBox="0 0 80 80"
+                          className="w-10 h-10 drop-shadow-[0_4px_10px_rgba(0,0,0,0.65)] overflow-visible"
+                          fill="none"
+                          xmlns="http://www.w3.org/2000/svg"
+                        >
+                          <defs>
+                            <linearGradient id="encircleHomeAlly" x1="0%" y1="0%" x2="100%" y2="100%">
+                              <stop offset="0%" stopColor="#a3e635" />
+                              <stop offset="100%" stopColor="#3f6212" />
+                            </linearGradient>
+                            <linearGradient id="encircleHomeEnemy" x1="0%" y1="0%" x2="100%" y2="100%">
+                              <stop offset="0%" stopColor="#fb7185" />
+                              <stop offset="100%" stopColor="#881337" />
+                            </linearGradient>
+                          </defs>
+                          {/* Surrounding tactical hexes */}
+                          <polygon points="40,7 51,13 51,25 40,31 29,25 29,13" fill="url(#encircleHomeAlly)" stroke="#ecfccb" strokeWidth="1.2" opacity="0.95" />
+                          <polygon points="62,20 73,26 73,38 62,44 51,38 51,26" fill="url(#encircleHomeAlly)" stroke="#d9f99d" strokeWidth="1.1" opacity="0.85" />
+                          <polygon points="18,20 29,26 29,38 18,44 7,38 7,26" fill="url(#encircleHomeAlly)" stroke="#d9f99d" strokeWidth="1.1" opacity="0.85" />
+                          <polygon points="62,46 73,52 73,64 62,70 51,64 51,52" fill="url(#encircleHomeAlly)" stroke="#d9f99d" strokeWidth="1.1" opacity="0.8" />
+                          <polygon points="18,46 29,52 29,64 18,70 7,64 7,52" fill="url(#encircleHomeAlly)" stroke="#d9f99d" strokeWidth="1.1" opacity="0.8" />
+                          <polygon points="40,59 51,65 51,77 40,83 29,77 29,65" fill="url(#encircleHomeAlly)" stroke="#d9f99d" strokeWidth="1.1" opacity="0.75" />
+                          {/* Central besieged HQ hex */}
+                          <g>
+                            <animateTransform attributeName="transform" type="scale" additive="sum" values="1 1; 1.05 1.05; 1 1" dur="2.4s" repeatCount="indefinite" />
+                            <polygon points="40,29 53,36.5 53,51.5 40,59 27,51.5 27,36.5" fill="url(#encircleHomeEnemy)" stroke="#fef08a" strokeWidth="1.8" />
+                            <polygon points="40,37 42.6,42.3 48.5,43.1 44.2,47.2 45.3,53 40,50.2 34.7,53 35.8,47.2 31.5,43.1 37.4,42.3" fill="#fef08a" />
+                          </g>
+                        </svg>
+                      ),
+                      n: "Encircle",
+                      l: language === "it" ? "Strategia Hex" : "Hex Strategy",
+                      bg: "bg-lime-600/20",
+                      from: "from-lime-500/20",
+                      shadow: "shadow-lime-900/50",
+                      txt: "text-lime-300",
+                      txtSub: "text-lime-200/80",
+                    },
                     { m: "stratego", i: (<span className="anim-icon-stratego">🚩</span>), n: "Stratego", l: language === "it" ? "Strategia" : "Strategy", bg: "bg-amber-600/20", from: "from-amber-500/20", shadow: "shadow-amber-900/50", txt: "text-amber-400", txtSub: "text-amber-300/80" }
                   ];
 
@@ -9782,25 +11565,29 @@ useEffect(() => {
                   };
 
                   const wallGo = allGames.find(g => g.m === "dominio")!;
+                  const thera = allGames.find(g => g.m === "thera")!;
+                  const encircle = allGames.find(g => g.m === "encircle")!;
                   const pylos = allGames.find(g => g.m === "pylos")!;
                   const baduk = allGames.find(g => g.m === "baduk")!;
                   const quarto = allGames.find(g => g.m === "quarto")!;
                   const stratego = allGames.find(g => g.m === "stratego")!;
                   const onitama = allGames.find(g => g.m === "onitama")!;
+                  const orbito = allGames.find(g => g.m === "orbito")!;
                   const amazons = allGames.find(g => g.m === "amazons")!;
                   const chainTriangle = allGames.find(g => g.m === "chain_triangle")!;
                   const shobu = allGames.find(g => g.m === "shobu")!;
                   const hex = allGames.find(g => g.m === "hex")!;
+                  const domineering = allGames.find(g => g.m === "domineering")!;
 
-                  // Baduk/Go sceso di una riga, Hex spostato nella 2ª pagina
+                  // Encircle accanto a Thera Towers in 2ª fila; Quarto sceso nella griglia principale; Orbito in 2ª pagina
                   const otherGames = [
+                    quarto,
+                    pylos,
                     baduk,
                     allGames.find(g => g.m === "corsa")!,
                     stratego,
                     onitama,
-                    allGames.find(g => g.m === "domineering")!,
                     allGames.find(g => g.m === "pente")!,
-                    allGames.find(g => g.m === "orbito")!,
                     allGames.find(g => g.m === "yinsh")!,
                     allGames.find(g => g.m === "abalone")!,
                     amazons
@@ -9852,33 +11639,47 @@ useEffect(() => {
                           <div className="grid grid-cols-2 gap-2 flex-1 min-h-[68px]">
                             <button
                               onClick={() => {
-                                handleGameModeChange(pylos.m as GameMode);
+                                if (!isModeUnlocked(thera.m as GameMode)) {
+                                  setUnlockModalMode(thera.m as GameMode);
+                                  return;
+                                }
+                                handleGameModeChange(thera.m as GameMode);
                                 setSetupView("details");
                               }}
-                              className={`rounded-2xl shrink-0 px-2 h-full shadow-xl flex flex-row items-center gap-2 relative active:scale-95 transition-all outline-none ${pylos.m === gameMode ? "ring-2 ring-inset ring-white/80 bg-white/10 z-10" : ""} ${pylos.bg} ${pylos.shadow}`}
+                              className={`rounded-2xl shrink-0 px-2 h-full shadow-xl flex flex-row items-center gap-2 relative active:scale-95 transition-all outline-none ${thera.m === gameMode ? "ring-2 ring-inset ring-white/80 bg-white/10 z-10" : ""} ${thera.bg} ${thera.shadow}`}
                             >
-                              <div className={`absolute inset-0 bg-gradient-to-t ${pylos.from} rounded-2xl`}></div>
-                              <div className="text-3xl ml-1 relative z-10">{pylos.i}</div>
-                              <div className="flex flex-col items-start relative z-10 mt-0.5">
-                                <span className={`text-sm font-black uppercase tracking-widest text-left ${pylos.txt}`}>{pylos.n}</span>
-                                <span className={`text-[8px] mt-0.5 font-bold uppercase text-left ${pylos.txtSub}`}>
-                                  {pylos.l}
+                              <div className={`absolute inset-0 bg-gradient-to-t ${thera.from} rounded-2xl`}></div>
+                              {!isModeUnlocked(thera.m as GameMode) && (
+                                <div className="absolute top-2 right-2 z-20 text-[10px]">🔒</div>
+                              )}
+                              <div className="text-3xl ml-0.5 relative z-10 shrink-0">{thera.i}</div>
+                              <div className="flex flex-col items-start relative z-10 mt-0.5 min-w-0">
+                                <span className={`text-xs sm:text-sm font-black uppercase tracking-wider text-left leading-tight ${thera.txt}`}>{thera.n}</span>
+                                <span className={`text-[8px] mt-0.5 font-bold uppercase text-left ${thera.txtSub}`}>
+                                  {isModeUnlocked(thera.m as GameMode) ? thera.l : language === "it" ? "50 PUNTI" : "50 POINTS"}
                                 </span>
                               </div>
                             </button>
                             <button
                               onClick={() => {
-                                handleGameModeChange(quarto.m as GameMode);
+                                if (!isModeUnlocked(encircle.m as GameMode)) {
+                                  setUnlockModalMode(encircle.m as GameMode);
+                                  return;
+                                }
+                                handleGameModeChange(encircle.m as GameMode);
                                 setSetupView("details");
                               }}
-                              className={`rounded-2xl shrink-0 px-2 h-full shadow-xl flex flex-row items-center gap-2 relative active:scale-95 transition-all outline-none ${quarto.m === gameMode ? "ring-2 ring-inset ring-white/80 bg-white/10 z-10" : ""} ${quarto.bg} ${quarto.shadow}`}
+                              className={`rounded-2xl shrink-0 px-2 h-full shadow-xl flex flex-row items-center gap-2 relative active:scale-95 transition-all outline-none ${encircle.m === gameMode ? "ring-2 ring-inset ring-white/80 bg-white/10 z-10" : ""} ${encircle.bg} ${encircle.shadow}`}
                             >
-                              <div className={`absolute inset-0 bg-gradient-to-t ${quarto.from} rounded-2xl`}></div>
-                              <div className="text-3xl ml-1 relative z-10">{quarto.i}</div>
-                              <div className="flex flex-col items-start relative z-10 mt-0.5">
-                                <span className={`text-sm font-black uppercase tracking-widest text-left ${quarto.txt}`}>{quarto.n}</span>
-                                <span className={`text-[8px] mt-0.5 font-bold uppercase text-left ${quarto.txtSub}`}>
-                                  {quarto.l}
+                              <div className={`absolute inset-0 bg-gradient-to-t ${encircle.from} rounded-2xl`}></div>
+                              {!isModeUnlocked(encircle.m as GameMode) && (
+                                <div className="absolute top-2 right-2 z-20 text-[10px]">🔒</div>
+                              )}
+                              <div className="text-3xl ml-0.5 relative z-10 shrink-0">{encircle.i}</div>
+                              <div className="flex flex-col items-start relative z-10 mt-0.5 min-w-0">
+                                <span className={`text-xs sm:text-sm font-black uppercase tracking-wider text-left leading-tight ${encircle.txt}`}>{encircle.n}</span>
+                                <span className={`text-[8px] mt-0.5 font-bold uppercase text-left ${encircle.txtSub}`}>
+                                  {isModeUnlocked(encircle.m as GameMode) ? encircle.l : language === "it" ? "50 PUNTI" : "50 POINTS"}
                                 </span>
                               </div>
                             </button>
@@ -9889,8 +11690,8 @@ useEffect(() => {
                           </div>
                         </div>
 
-                        {/* Slide 1: 2nd Page Games - CHAIN TRIANGLE, SHOBU & HEX */}
-                        <div className="w-full shrink-0 snap-start snap-always flex flex-col gap-2.5 p-1 min-h-0 h-full justify-between">
+                        {/* Slide 1: 2nd Page Games - ORBITO, CHAIN TRIANGLE, SHOBU, HEX & DOMINEERING */}
+                        <div className="w-full shrink-0 snap-start snap-always flex flex-col gap-2 p-1 min-h-0 h-full justify-between">
                           {/* Top Navigation Row */}
                           <div className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-slate-900/80 border border-white/10 backdrop-blur-md shadow-md shrink-0">
                             <button
@@ -9908,9 +11709,9 @@ useEffect(() => {
                             </div>
                           </div>
 
-                          {/* Pulsanti 2ª Pagina: Chain Triangle, Shobu & Hex */}
-                          <div className="flex flex-col gap-2.5 w-full">
-                            {[chainTriangle, shobu, hex].map((page2Game) => {
+                          {/* Pulsanti 2ª Pagina: Orbito, Chain Triangle, Shobu, Hex & Domineering */}
+                          <div className="flex flex-col gap-1.5 w-full">
+                            {[orbito, chainTriangle, shobu, hex, domineering].map((page2Game) => {
                               const isUnlocked = isModeUnlocked(page2Game.m as GameMode);
                               return (
                                 <button
@@ -9923,14 +11724,14 @@ useEffect(() => {
                                     handleGameModeChange(page2Game.m as GameMode);
                                     setSetupView("details");
                                   }}
-                                  className={`rounded-2xl shrink-0 p-4 min-h-[76px] flex flex-row items-center gap-4 relative active:scale-95 transition-all outline-none ${page2Game.m === gameMode ? "ring-2 ring-inset ring-white/80 bg-white/10 z-10" : ""} ${isUnlocked ? `${page2Game.bg} ${page2Game.shadow}` : "bg-slate-800/40 opacity-70 border border-white/5"}`}
+                                  className={`rounded-2xl shrink-0 p-2.5 min-h-[56px] flex flex-row items-center gap-3.5 relative active:scale-95 transition-all outline-none ${page2Game.m === gameMode ? "ring-2 ring-inset ring-white/80 bg-white/10 z-10" : ""} ${isUnlocked ? `${page2Game.bg} ${page2Game.shadow}` : "bg-slate-800/40 opacity-70 border border-white/5"}`}
                                 >
                                   <div className={`absolute inset-0 bg-gradient-to-t ${isUnlocked ? page2Game.from : "from-slate-900/50"} rounded-2xl`}></div>
-                                  {!isUnlocked && <div className="absolute top-2.5 right-2.5 z-20 text-[10px]">🔒</div>}
-                                  <div className={`text-5xl ml-2 relative z-10 ${!isUnlocked ? "grayscale opacity-50" : page2Game.m === "hex" ? "text-fuchsia-400" : ""}`}>{page2Game.i}</div>
-                                  <div className="flex flex-col items-start relative z-10 pt-1">
-                                    <span className={`text-xl font-black uppercase tracking-widest text-left ${isUnlocked ? page2Game.txt : "text-slate-500"}`}>{page2Game.n}</span>
-                                    <span className={`text-[10px] mt-1 font-bold uppercase text-left ${isUnlocked ? page2Game.txtSub : "text-slate-600"}`}>
+                                  {!isUnlocked && <div className="absolute top-2 right-2.5 z-20 text-[10px]">🔒</div>}
+                                  <div className={`text-3xl sm:text-4xl ml-1.5 relative z-10 ${!isUnlocked ? "grayscale opacity-50" : page2Game.m === "hex" ? "text-fuchsia-400" : ""}`}>{page2Game.i}</div>
+                                  <div className="flex flex-col items-start relative z-10 pt-0.5">
+                                    <span className={`text-base sm:text-lg font-black uppercase tracking-widest text-left ${isUnlocked ? page2Game.txt : "text-slate-500"}`}>{page2Game.n}</span>
+                                    <span className={`text-[9px] mt-0.5 font-bold uppercase text-left ${isUnlocked ? page2Game.txtSub : "text-slate-600"}`}>
                                       {isUnlocked ? page2Game.l : language === "it" ? "50 PUNTI" : "50 POINTS"}
                                     </span>
                                   </div>
@@ -9940,7 +11741,7 @@ useEffect(() => {
                           </div>
 
                           {/* Sezione sobria inferiore con helper di ritorno */}
-                          <div className="flex-1 flex flex-col items-center justify-center p-4">
+                          <div className="flex-1 flex flex-col items-center justify-center p-2">
                             <button
                               onClick={() => scrollToHomeSlide(0)}
                               className="text-[11px] font-bold text-slate-400 hover:text-white flex items-center gap-1.5 py-2 px-3 rounded-lg hover:bg-slate-800/50 transition-colors"
@@ -9992,6 +11793,10 @@ useEffect(() => {
                           setIsQuartoRulesOpen(true);
                         else if (gameMode === "pylos")
                           setIsPylosRulesOpen(true);
+                        else if (gameMode === "thera")
+                          setIsTheraRulesOpen(true);
+                        else if (gameMode === "encircle")
+                          setIsEncircleRulesOpen(true);
                         else if (gameMode === "orbito") setIsOrbitoRulesOpen(true);
                         else if (gameMode === "pente")
                           setIsPenteRulesOpen(true);
@@ -10033,7 +11838,7 @@ useEffect(() => {
                 {/* Title and Icon Area */}
                 <div className="flex flex-col items-center justify-center relative w-full mb-1 sm:mb-2 z-0">
                   <span
-                    className={`text-2xl sm:text-3xl font-black italic truncate w-full text-center px-4 tracking-tight drop-shadow-md mb-2 sm:mb-4 ${gameMode === "stratego" ? "text-amber-400" : gameMode === "quarto" ? "text-indigo-400" : gameMode === "pylos" ? "text-sky-400" : gameMode === "corsa" ? "text-orange-400" : gameMode === "amazons" ? "text-purple-400" : gameMode === "domineering" ? "text-rose-400" : gameMode === "abalone" ? "text-slate-200" : gameMode === "hex" ? "text-fuchsia-400" : gameMode === "orbito" ? "text-pink-400" : gameMode === "pente" ? "text-teal-400" : gameMode === "chain_triangle" ? "text-yellow-400" : gameMode === "shobu" ? "text-cyan-400" : gameMode === "yinsh" ? "text-emerald-400" : gameMode === "onitama" ? "text-red-400" : wallGoVersion === "v2" ? "text-amber-400" : "text-blue-400"}`}
+                    className={`text-2xl sm:text-3xl font-black italic truncate w-full text-center px-4 tracking-tight drop-shadow-md mb-2 sm:mb-4 ${gameMode === "stratego" ? "text-amber-400" : gameMode === "quarto" ? "text-indigo-400" : gameMode === "pylos" ? "text-sky-400" : gameMode === "thera" ? "text-cyan-300" : gameMode === "encircle" ? "text-lime-300" : gameMode === "corsa" ? "text-orange-400" : gameMode === "amazons" ? "text-purple-400" : gameMode === "domineering" ? "text-rose-400" : gameMode === "abalone" ? "text-slate-200" : gameMode === "hex" ? "text-fuchsia-400" : gameMode === "orbito" ? "text-pink-400" : gameMode === "pente" ? "text-teal-400" : gameMode === "chain_triangle" ? "text-yellow-400" : gameMode === "shobu" ? "text-cyan-400" : gameMode === "yinsh" ? "text-emerald-400" : gameMode === "onitama" ? "text-red-400" : wallGoVersion === "v2" ? "text-amber-400" : "text-blue-400"}`}
                   >
                     {gameMode === "stratego"
                       ? "STRATEGO"
@@ -10041,47 +11846,123 @@ useEffect(() => {
                         ? "QUARTO"
                         : gameMode === "pylos"
                           ? "PYLOS"
-                          : gameMode === "corsa"
-                            ? "QUORIDOR"
-                            : gameMode === "amazons"
-                              ? "AMAZONS"
-                              : gameMode === "domineering"
-                                ? "DOMINEERING"
-                                : gameMode === "abalone"
-                                  ? "ABALONE"
-                                  : gameMode === "hex"
-                                    ? "HEX"
-                                    : gameMode === "orbito"
-                                      ? "ORBITO"
-                                      : gameMode === "pente"
-                                        ? "PENTE"
-                                        : gameMode === "chain_triangle"
-                                          ? "CHAIN TRIANGLE"
-                                          : gameMode === "shobu"
-                                            ? "SHOBU"
-                                            : gameMode === "yinsh"
-                                              ? "YINSH"
-                                              : gameMode === "onitama"
-                                                ? "ONITAMA"
-                                                : gameMode === "baduk"
-                                                  ? "BADUK / GO"
-                                                  : wallGoVersion === "v2"
-                                                    ? "WALL GO II"
-                                                    : "WALL GO AI"}
+                          : gameMode === "thera"
+                            ? "THERA TOWERS"
+                            : gameMode === "encircle"
+                              ? "ENCIRCLE"
+                              : gameMode === "corsa"
+                                ? "QUORIDOR"
+                                : gameMode === "amazons"
+                                  ? "AMAZONS"
+                                  : gameMode === "domineering"
+                                    ? "DOMINEERING"
+                                    : gameMode === "abalone"
+                                      ? "ABALONE"
+                                      : gameMode === "hex"
+                                        ? "HEX"
+                                        : gameMode === "orbito"
+                                          ? "ORBITO"
+                                          : gameMode === "pente"
+                                            ? "PENTE"
+                                            : gameMode === "chain_triangle"
+                                              ? "CHAIN TRIANGLE"
+                                              : gameMode === "shobu"
+                                                ? "SHOBU"
+                                                : gameMode === "yinsh"
+                                                  ? "YINSH"
+                                                  : gameMode === "onitama"
+                                                    ? "ONITAMA"
+                                                    : gameMode === "baduk"
+                                                      ? "BADUK / GO"
+                                                      : wallGoVersion === "v2"
+                                                        ? "WALL GO II"
+                                                        : "WALL GO AI"}
                   </span>
 
                   <div className="flex justify-center shrink-0">
                     <div
-                      className={`w-14 h-14 sm:w-20 sm:h-20 rounded-2xl sm:rounded-[1.5rem] border-2 sm:border-[3px] flex items-center justify-center text-4xl sm:text-5xl shadow-2xl relative overflow-hidden ${gameMode === "stratego" ? "bg-amber-600/20 border-amber-500/80 text-amber-400 shadow-[0_0_25px_rgba(245,158,11,0.3)]" : gameMode === "quarto" ? "bg-indigo-600/20 border-indigo-500/80 text-indigo-400 shadow-[0_0_25px_rgba(99,102,241,0.3)]" : gameMode === "pylos" ? "bg-sky-600/20 border-sky-500/80 text-sky-400 shadow-[0_0_25px_rgba(14,165,233,0.3)]" : gameMode === "baduk" ? "bg-amber-600/20 border-amber-500/80 text-amber-300 shadow-[0_0_25px_rgba(245,158,11,0.3)]" : gameMode === "corsa" ? "bg-orange-600/20 border-orange-500/80 text-orange-400 shadow-[0_0_25px_rgba(249,115,22,0.3)]" : gameMode === "amazons" ? "bg-purple-600/20 border-purple-500/80 text-purple-400 shadow-[0_0_25px_rgba(168,85,247,0.3)]" : gameMode === "domineering" ? "bg-rose-600/20 border-rose-500/80 text-rose-400 shadow-[0_0_25px_rgba(244,63,94,0.3)]" : gameMode === "abalone" ? "bg-slate-700/80 border-slate-400/80 text-slate-200 shadow-[0_0_25px_rgba(148,163,184,0.3)]" : gameMode === "hex" ? "bg-fuchsia-600/20 border-fuchsia-500/80 text-fuchsia-400 shadow-[0_0_25px_rgba(217,70,239,0.3)]" : gameMode === "orbito" ? "bg-pink-600/20 border-pink-500/80 text-pink-400 shadow-[0_0_25px_rgba(236,72,153,0.3)]" : gameMode === "pente" ? "bg-teal-900/30 border-teal-500/80 text-teal-400 shadow-[0_0_25px_rgba(20,184,166,0.3)]" : gameMode === "chain_triangle" ? "bg-yellow-600/20 border-yellow-500/80 text-yellow-400 shadow-[0_0_25px_rgba(250,204,21,0.3)]" : gameMode === "shobu" ? "bg-cyan-600/20 border-cyan-500/80 text-cyan-400 shadow-[0_0_25px_rgba(6,182,212,0.3)]" : gameMode === "yinsh" ? "bg-emerald-600/20 border-emerald-500/80 text-emerald-400 shadow-[0_0_25px_rgba(16,185,129,0.3)]" : gameMode === "onitama" ? "bg-red-900/30 border-red-500/80 text-red-400 shadow-[0_0_25px_rgba(239,68,68,0.3)]" : wallGoVersion === "v2" ? "bg-amber-600/15 border-amber-500/70 shadow-[0_0_25px_rgba(245,158,11,0.3)]" : "bg-blue-600/10 border-blue-500/60 shadow-[0_0_25px_rgba(59,130,246,0.3)]"}`}
+                      className={`w-14 h-14 sm:w-20 sm:h-20 rounded-2xl sm:rounded-[1.5rem] border-2 sm:border-[3px] flex items-center justify-center text-4xl sm:text-5xl shadow-2xl relative overflow-hidden ${gameMode === "stratego" ? "bg-amber-600/20 border-amber-500/80 text-amber-400 shadow-[0_0_25px_rgba(245,158,11,0.3)]" : gameMode === "quarto" ? "bg-indigo-600/20 border-indigo-500/80 text-indigo-400 shadow-[0_0_25px_rgba(99,102,241,0.3)]" : gameMode === "pylos" ? "bg-sky-600/20 border-sky-500/80 text-sky-400 shadow-[0_0_25px_rgba(14,165,233,0.3)]" : gameMode === "thera" ? "bg-cyan-600/20 border-cyan-400/80 text-cyan-300 shadow-[0_0_25px_rgba(34,211,238,0.3)]" : gameMode === "encircle" ? "bg-lime-600/20 border-lime-400/80 text-lime-300 shadow-[0_0_25px_rgba(132,204,22,0.3)]" : gameMode === "baduk" ? "bg-amber-600/20 border-amber-500/80 text-amber-300 shadow-[0_0_25px_rgba(245,158,11,0.3)]" : gameMode === "corsa" ? "bg-orange-600/20 border-orange-500/80 text-orange-400 shadow-[0_0_25px_rgba(249,115,22,0.3)]" : gameMode === "amazons" ? "bg-purple-600/20 border-purple-500/80 text-purple-400 shadow-[0_0_25px_rgba(168,85,247,0.3)]" : gameMode === "domineering" ? "bg-rose-600/20 border-rose-500/80 text-rose-400 shadow-[0_0_25px_rgba(244,63,94,0.3)]" : gameMode === "abalone" ? "bg-slate-700/80 border-slate-400/80 text-slate-200 shadow-[0_0_25px_rgba(148,163,184,0.3)]" : gameMode === "hex" ? "bg-fuchsia-600/20 border-fuchsia-500/80 text-fuchsia-400 shadow-[0_0_25px_rgba(217,70,239,0.3)]" : gameMode === "orbito" ? "bg-pink-600/20 border-pink-500/80 text-pink-400 shadow-[0_0_25px_rgba(236,72,153,0.3)]" : gameMode === "pente" ? "bg-teal-900/30 border-teal-500/80 text-teal-400 shadow-[0_0_25px_rgba(20,184,166,0.3)]" : gameMode === "chain_triangle" ? "bg-yellow-600/20 border-yellow-500/80 text-yellow-400 shadow-[0_0_25px_rgba(250,204,21,0.3)]" : gameMode === "shobu" ? "bg-cyan-600/20 border-cyan-500/80 text-cyan-400 shadow-[0_0_25px_rgba(6,182,212,0.3)]" : gameMode === "yinsh" ? "bg-emerald-600/20 border-emerald-500/80 text-emerald-400 shadow-[0_0_25px_rgba(16,185,129,0.3)]" : gameMode === "onitama" ? "bg-red-900/30 border-red-500/80 text-red-400 shadow-[0_0_25px_rgba(239,68,68,0.3)]" : wallGoVersion === "v2" ? "bg-amber-600/15 border-amber-500/70 shadow-[0_0_25px_rgba(245,158,11,0.3)]" : "bg-blue-600/10 border-blue-500/60 shadow-[0_0_25px_rgba(59,130,246,0.3)]"}`}
                     >
                       {/* Inner glow */}
                       <div
-                        className={`absolute inset-0 bg-gradient-to-tr opacity-30 ${gameMode === "stratego" ? "from-amber-500 to-transparent" : gameMode === "quarto" ? "from-indigo-500 to-transparent" : gameMode === "pylos" ? "from-sky-500 to-transparent" : gameMode === "baduk" ? "from-amber-500 to-transparent" : gameMode === "corsa" ? "from-orange-500 to-transparent" : gameMode === "amazons" ? "from-purple-500 to-transparent" : gameMode === "domineering" ? "from-rose-500 to-transparent" : gameMode === "abalone" ? "from-slate-400 to-transparent" : gameMode === "hex" ? "from-fuchsia-500 to-transparent" : gameMode === "orbito" ? "from-pink-500 to-transparent" : gameMode === "pente" ? "from-teal-500 to-transparent" : gameMode === "chain_triangle" ? "from-yellow-500 to-transparent" : gameMode === "shobu" ? "from-cyan-500 to-transparent" : gameMode === "yinsh" ? "from-emerald-500 to-transparent" : gameMode === "onitama" ? "from-red-500 to-transparent" : wallGoVersion === "v2" ? "from-amber-500 to-transparent" : "from-blue-500 to-transparent"}`}
+                        className={`absolute inset-0 bg-gradient-to-tr opacity-30 ${gameMode === "stratego" ? "from-amber-500 to-transparent" : gameMode === "quarto" ? "from-indigo-500 to-transparent" : gameMode === "pylos" ? "from-sky-500 to-transparent" : gameMode === "thera" ? "from-cyan-400 to-transparent" : gameMode === "encircle" ? "from-lime-400 to-transparent" : gameMode === "baduk" ? "from-amber-500 to-transparent" : gameMode === "corsa" ? "from-orange-500 to-transparent" : gameMode === "amazons" ? "from-purple-500 to-transparent" : gameMode === "domineering" ? "from-rose-500 to-transparent" : gameMode === "abalone" ? "from-slate-400 to-transparent" : gameMode === "hex" ? "from-fuchsia-500 to-transparent" : gameMode === "orbito" ? "from-pink-500 to-transparent" : gameMode === "pente" ? "from-teal-500 to-transparent" : gameMode === "chain_triangle" ? "from-yellow-500 to-transparent" : gameMode === "shobu" ? "from-cyan-500 to-transparent" : gameMode === "yinsh" ? "from-emerald-500 to-transparent" : gameMode === "onitama" ? "from-red-500 to-transparent" : wallGoVersion === "v2" ? "from-amber-500 to-transparent" : "from-blue-500 to-transparent"}`}
                       ></div>
 
                       <div className="relative z-10 flex items-center justify-center">
                         {gameMode === "stratego" ? (
                           <span className="anim-icon-stratego">🚩</span>
+                        ) : gameMode === "encircle" ? (
+                          <svg
+                            viewBox="0 0 80 80"
+                            className="w-11 h-11 sm:w-14 sm:h-14 drop-shadow-[0_6px_12px_rgba(0,0,0,0.65)] overflow-visible"
+                            fill="none"
+                            xmlns="http://www.w3.org/2000/svg"
+                          >
+                            <defs>
+                              <linearGradient id="encircleDetailAlly" x1="0%" y1="0%" x2="100%" y2="100%">
+                                <stop offset="0%" stopColor="#a3e635" />
+                                <stop offset="100%" stopColor="#3f6212" />
+                              </linearGradient>
+                              <linearGradient id="encircleDetailEnemy" x1="0%" y1="0%" x2="100%" y2="100%">
+                                <stop offset="0%" stopColor="#fb7185" />
+                                <stop offset="100%" stopColor="#881337" />
+                              </linearGradient>
+                            </defs>
+                            <polygon points="40,6 52,13 52,26 40,33 28,26 28,13" fill="url(#encircleDetailAlly)" stroke="#ecfccb" strokeWidth="1.2" />
+                            <polygon points="63,19 75,26 75,39 63,46 51,39 51,26" fill="url(#encircleDetailAlly)" stroke="#d9f99d" strokeWidth="1.1" opacity="0.9" />
+                            <polygon points="17,19 29,26 29,39 17,46 5,39 5,26" fill="url(#encircleDetailAlly)" stroke="#d9f99d" strokeWidth="1.1" opacity="0.9" />
+                            <polygon points="63,46 75,53 75,66 63,73 51,66 51,53" fill="url(#encircleDetailAlly)" stroke="#d9f99d" strokeWidth="1.1" opacity="0.85" />
+                            <polygon points="17,46 29,53 29,66 17,73 5,66 5,53" fill="url(#encircleDetailAlly)" stroke="#d9f99d" strokeWidth="1.1" opacity="0.85" />
+                            <polygon points="40,59 52,66 52,79 40,86 28,79 28,66" fill="url(#encircleDetailAlly)" stroke="#d9f99d" strokeWidth="1.1" opacity="0.8" />
+                            <g>
+                              <polygon points="40,28 54,36 54,52 40,60 26,52 26,36" fill="url(#encircleDetailEnemy)" stroke="#fef08a" strokeWidth="2" />
+                              <polygon points="40,36 42.9,41.8 49.3,42.7 44.6,47.2 45.7,53.5 40,50.5 34.3,53.5 35.4,47.2 30.7,42.7 37.1,41.8" fill="#fef08a" />
+                            </g>
+                          </svg>
+                        ) : gameMode === "thera" ? (
+                          <svg
+                            viewBox="0 0 80 80"
+                            className="w-11 h-11 sm:w-14 sm:h-14 drop-shadow-[0_6px_12px_rgba(0,0,0,0.65)] overflow-visible"
+                            fill="none"
+                            xmlns="http://www.w3.org/2000/svg"
+                          >
+                            <defs>
+                              <linearGradient id="theraDetailSea" x1="0%" y1="0%" x2="100%" y2="100%">
+                                <stop offset="0%" stopColor="#38bdf8" />
+                                <stop offset="55%" stopColor="#0284c7" />
+                                <stop offset="100%" stopColor="#0c4a6e" />
+                              </linearGradient>
+                              <radialGradient id="theraDetailDome" cx="34%" cy="28%" r="70%">
+                                <stop offset="0%" stopColor="#7dd3fc" />
+                                <stop offset="50%" stopColor="#2563eb" />
+                                <stop offset="100%" stopColor="#1e3a8a" />
+                              </radialGradient>
+                            </defs>
+                            <polygon points="8,56 40,70 40,75 8,61" fill="#075985" />
+                            <polygon points="72,56 40,70 40,75 72,61" fill="#0c4a6e" />
+                            <polygon points="40,42 72,56 40,70 8,56" fill="url(#theraDetailSea)" stroke="#7dd3fc" strokeWidth="1.2" />
+                            <polygon points="18,47 28,52 28,60 18,55" fill="#e2e8f0" />
+                            <polygon points="38,47 28,52 28,60 38,55" fill="#cbd5e1" />
+                            <polygon points="28,42 38,47 28,52 18,47" fill="#ffffff" stroke="#cbd5e1" strokeWidth="0.6" />
+                            <polygon points="28,39 40,45 40,58 28,52" fill="#f1f5f9" />
+                            <polygon points="52,39 40,45 40,58 52,52" fill="#cbd5e1" />
+                            <polygon points="40,33 52,39 40,45 28,39" fill="#ffffff" stroke="#e2e8f0" strokeWidth="0.7" />
+                            <polygon points="31,32 40,36.5 40,43.5 31,39" fill="#f8fafc" />
+                            <polygon points="49,32 40,36.5 40,43.5 49,39" fill="#dbeafe" />
+                            <polygon points="40,27.5 49,32 40,36.5 31,32" fill="#ffffff" />
+                            <g>
+                              <animateTransform attributeName="transform" type="translate" values="0,0; 0,-3.5; 0,0" dur="2.6s" repeatCount="indefinite" />
+                              <path d="M 32.5 31 C 32.5 23, 47.5 23, 47.5 31 Z" fill="url(#theraDetailDome)" stroke="#93c5fd" strokeWidth="0.8" />
+                              <ellipse cx="40" cy="31" rx="7.5" ry="3.2" fill="#1d4ed8" />
+                              <circle cx="40" cy="23.5" r="1.9" fill="#fef08a" />
+                            </g>
+                            <g>
+                              <animateTransform attributeName="transform" type="translate" values="0,0; 0,-2.5; 0,0" dur="2.2s" begin="0.8s" repeatCount="indefinite" />
+                              <ellipse cx="55" cy="54.5" rx="5.5" ry="2.6" fill="rgba(15,23,42,0.45)" />
+                              <path d="M 51.5 53 L 53.5 44 L 56.5 44 L 58.5 53 Z" fill="#f59e0b" stroke="#fde68a" strokeWidth="0.7" />
+                              <circle cx="55" cy="41.5" r="3.4" fill="#fbbf24" stroke="#fef3c7" strokeWidth="0.7" />
+                            </g>
+                          </svg>
                         ) : gameMode === "pylos" ? (
                           <svg
                             viewBox="0 0 80 80"
@@ -10315,6 +12196,8 @@ useEffect(() => {
                           (stats.totalBadukScore || 0) +
                           (stats.totalQuartoScore || 0) +
                           (stats.totalPylosScore || 0) +
+                          (stats.totalTheraScore || 0) +
+                          (stats.totalEncircleScore || 0) +
                           (stats.totalStrategoScore || 0) - computedSpent
                         ).toFixed(1)
                       );
@@ -10612,6 +12495,62 @@ useEffect(() => {
                           : language === "it"
                             ? "OFF"
                             : "OFF"}
+                      </span>
+                    </button>
+                  </div>
+                )}
+                {gameMode === "encircle" && (
+                  <div className="space-y-1.5 relative pt-1">
+                    <label className="text-[9px] font-black text-lime-400 uppercase px-1 tracking-widest flex items-center gap-1.5">
+                      <span>⬡</span>
+                      <span>
+                        {language === "it"
+                          ? "Unità di Espansione (+Drone, Elicottero, Gru)"
+                          : language === "fr"
+                            ? "Extensions (+Drone, Hélicoptère, Grue)"
+                            : language === "de"
+                              ? "Erweiterungen (+Drohne, Helikopter, Kran)"
+                              : language === "es"
+                                ? "Expansiones (+Dron, Helicóptero, Grúa)"
+                                : "Expansions (+Drone, Helicopter, Crane)"}
+                      </span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !encircleExpansions;
+                        setEncircleExpansions(next);
+                        try {
+                          localStorage.setItem("wallgo_encircle_expansions", String(next));
+                        } catch (e) {}
+                      }}
+                      className={`w-full px-3 py-2.5 rounded-xl border transition-all active:scale-[0.99] flex items-center justify-between gap-2 text-left ${
+                        encircleExpansions
+                          ? "bg-lime-600/20 border-lime-400/70 text-lime-100 shadow-[0_0_15px_rgba(132,204,22,0.22)]"
+                          : "bg-slate-800/80 border-white/10 text-slate-300 hover:bg-slate-800"
+                      }`}
+                    >
+                      <span className="text-[11px] font-semibold leading-snug">
+                        {encircleExpansions
+                          ? language === "it"
+                            ? "14 unità per esercito: Base + Drone, Elicottero e Gru di Recupero"
+                            : "14 units per army: Base + Drone, Helicopter & Recovery Crane"
+                          : language === "it"
+                            ? "11 unità classiche: QG, Ricognitori, Artiglieria, Commando, Carri"
+                            : "11 classic units: HQ, Recon, Artillery, Commandos, Tanks"}
+                      </span>
+                      <span
+                        className={`shrink-0 px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider ${
+                          encircleExpansions
+                            ? "bg-lime-400 text-slate-950"
+                            : "bg-slate-700 text-slate-300"
+                        }`}
+                      >
+                        {encircleExpansions
+                          ? language === "it"
+                            ? "ATTIVE"
+                            : "ON"
+                          : "OFF"}
                       </span>
                     </button>
                   </div>
@@ -10991,6 +12930,8 @@ useEffect(() => {
                             gameMode !== "chain_triangle" &&
                             gameMode !== "quarto" &&
                             gameMode !== "pylos" &&
+                            gameMode !== "thera" &&
+                            gameMode !== "encircle" &&
                             playerCount > 2,
                       isTrapped: false,
                       wallsLeft: isCorsa
@@ -11000,6 +12941,7 @@ useEffect(() => {
                         : undefined,
                     }));
 
+                    pendingTheraAIBuildRef.current = null;
                     setIsResumedGame(false);
                     setGameState({
                       gameMode,
@@ -11020,12 +12962,16 @@ useEffect(() => {
                         gameMode === "yinsh" ||
                         gameMode === "onitama" ||
                         gameMode === "quarto" ||
-                        gameMode === "pylos"
+                        gameMode === "pylos" ||
+                        gameMode === "thera" ||
+                        gameMode === "encircle"
                           ? "moving"
                           : "setup",
                       yinshState: gameMode === "yinsh" ? createInitialYinshState() : undefined,
                       quartoState: gameMode === "quarto" ? createInitialQuartoState() : undefined,
                       pylosState: gameMode === "pylos" ? createInitialPylosState(pylosLineVariant) : undefined,
+                      theraState: gameMode === "thera" ? createInitialTheraState() : undefined,
+                      encircleState: gameMode === "encircle" ? createInitialEncircleState(encircleExpansions) : undefined,
                       onitamaState: gameMode === "onitama" ? createInitialOnitamaState(starterIndex + 1) : undefined,
                       chainTriangleState: gameMode === "chain_triangle" ? {
                         rubberBands: [],
@@ -11061,13 +13007,18 @@ useEffect(() => {
                                     ? "quarto"
                                     : gameMode === "pylos"
                                       ? "pylos"
-                                  : gameMode === "shobu"
-                                    ? boardTheme.startsWith("shobu") ? boardTheme : "shobu"
-                                    : gameMode === "dominio"
-                                      ? effectiveDominioTheme
-                                      : boardTheme,
+                                      : gameMode === "thera"
+                                        ? "thera"
+                                        : gameMode === "encircle"
+                                          ? "encircle"
+                                      : gameMode === "shobu"
+                                        ? boardTheme.startsWith("shobu") ? boardTheme : "shobu"
+                                        : gameMode === "dominio"
+                                          ? effectiveDominioTheme
+                                          : boardTheme,
                       lastPlacedPiece: null,
                       lastMoveByPlayer: {},
+                      badukMoves: gameMode === "baduk" ? [] : undefined,
                       turnCount: 0,
                     });
                     setPenteDyingPieces([]);
@@ -11106,7 +13057,9 @@ useEffect(() => {
               'onitama': { i: <span className="anim-icon-onitama">🏯</span>, n: "Onitama" },
               'baduk': { i: <span className="anim-icon-abalone">⚫</span>, n: "Baduk / Go" },
               'quarto': { i: <span className="anim-icon-pente">🧩</span>, n: "Quarto" },
-              'pylos': { i: <span className="anim-icon-chain">🔺</span>, n: "Pylos" }
+              'pylos': { i: <span className="anim-icon-chain">🔺</span>, n: "Pylos" },
+              'thera': { i: <span className="anim-icon-shobu">🏛️</span>, n: "Thera Towers" },
+              'encircle': { i: <span className="anim-icon-hex text-lime-300">⬡</span>, n: "Encircle" }
             };
             const info = infoMap[unlockModalMode] || { i: "❓", n: "Unknown" };
 
@@ -11130,6 +13083,8 @@ useEffect(() => {
                   (stats.totalBadukScore || 0) +
                   (stats.totalQuartoScore || 0) +
                   (stats.totalPylosScore || 0) +
+                  (stats.totalTheraScore || 0) +
+                  (stats.totalEncircleScore || 0) +
                   (stats.totalStrategoScore || 0) - pointsSpent
               ).toFixed(1)
             );
@@ -11196,6 +13151,8 @@ useEffect(() => {
                         else if (unlockModalMode === "baduk") setIsBadukRulesOpen(true);
                         else if (unlockModalMode === "quarto") setIsQuartoRulesOpen(true);
                         else if (unlockModalMode === "pylos") setIsPylosRulesOpen(true);
+                        else if (unlockModalMode === "thera") setIsTheraRulesOpen(true);
+                        else if (unlockModalMode === "encircle") setIsEncircleRulesOpen(true);
                         else setIsRulesOpen(true);
                       }}
                       className="w-full py-3 bg-slate-800 rounded-2xl font-black text-sm text-blue-400 border border-blue-500/30 hover:bg-slate-700 transition-colors active:scale-95"
@@ -11222,6 +13179,8 @@ useEffect(() => {
                         unlockModalMode === "corsa" ? "quoridor" :
                         unlockModalMode === "amazons" ? "game+of+the+amazons" :
                         unlockModalMode === "chain_triangle" ? "chain+triangle" :
+                        unlockModalMode === "thera" ? "santorini" :
+                        unlockModalMode === "encircle" ? "hive" :
                         unlockModalMode
                       }+board+game`}
                       target="_blank" 
@@ -11370,11 +13329,39 @@ useEffect(() => {
                   <circle cx="40" cy="58" r="7" fill={pylosBoardStyle === "neon" ? "#3b82f6" : "#dfb97c"} stroke={pylosBoardStyle === "neon" ? "#93c5fd" : "#fff6e0"} strokeWidth="0.6" />
                   <circle cx="40" cy="36" r="7.5" fill={pylosBoardStyle === "neon" ? "#60a5fa" : "#f9e5be"} stroke="#fef08a" strokeWidth="1" />
                 </svg>
+              ) : gameMode === "thera" ? (
+                <svg
+                  viewBox="0 0 80 80"
+                  className="w-7 h-7 overflow-visible"
+                  fill="none"
+                  xmlns="http://www.w3.org/2000/svg"
+                >
+                  <polygon points="8,56 40,70 40,75 8,61" fill={theraBoardStyle === "neon" ? "#1e293b" : "#075985"} />
+                  <polygon points="72,56 40,70 40,75 72,61" fill={theraBoardStyle === "neon" ? "#0f172a" : "#0c4a6e"} />
+                  <polygon points="40,42 72,56 40,70 8,56" fill={theraBoardStyle === "neon" ? "#1e293b" : "#0284c7"} stroke={theraBoardStyle === "neon" ? "#38bdf8" : "#7dd3fc"} strokeWidth="1.2" />
+                  <polygon points="28,39 40,45 40,58 28,52" fill="#f1f5f9" />
+                  <polygon points="52,39 40,45 40,58 52,52" fill="#cbd5e1" />
+                  <polygon points="40,33 52,39 40,45 28,39" fill="#ffffff" />
+                  <path d="M 32.5 34 C 32.5 25, 47.5 25, 47.5 34 Z" fill={theraBoardStyle === "neon" ? "#38bdf8" : "#2563eb"} stroke="#93c5fd" strokeWidth="1" />
+                </svg>
+              ) : gameMode === "encircle" ? (
+                <svg
+                  viewBox="0 0 80 80"
+                  className="w-7 h-7 overflow-visible"
+                  fill="none"
+                  xmlns="http://www.w3.org/2000/svg"
+                >
+                  <polygon points="40,7 51,13 51,25 40,31 29,25 29,13" fill={encircleBoardStyle === "neon" ? "#06b6d4" : "#65a30d"} stroke="#ecfccb" strokeWidth="1.2" />
+                  <polygon points="62,20 73,26 73,38 62,44 51,38 51,26" fill={encircleBoardStyle === "neon" ? "#06b6d4" : "#65a30d"} stroke="#d9f99d" strokeWidth="1.1" opacity="0.85" />
+                  <polygon points="18,20 29,26 29,38 18,44 7,38 7,26" fill={encircleBoardStyle === "neon" ? "#06b6d4" : "#65a30d"} stroke="#d9f99d" strokeWidth="1.1" opacity="0.85" />
+                  <polygon points="40,29 53,36.5 53,51.5 40,59 27,51.5 27,36.5" fill={encircleBoardStyle === "neon" ? "#e11d48" : "#b91c1c"} stroke="#fef08a" strokeWidth="1.8" />
+                  <polygon points="40,37 42.6,42.3 48.5,43.1 44.2,47.2 45.3,53 40,50.2 34.7,53 35.8,47.2 31.5,43.1 37.4,42.3" fill="#fef08a" />
+                </svg>
               ) : (
                 <Logo size={24} />
               )}
               <div className="min-w-0">
-                <h2 className={`text-sm sm:text-lg font-black italic leading-none whitespace-nowrap pr-1.5 ${gameMode === "corsa" ? "text-orange-400" : gameMode === "amazons" ? "text-purple-400" : gameMode === "domineering" ? "text-rose-400" : gameMode === "abalone" ? "text-slate-300" : gameMode === "hex" ? "text-fuchsia-400" : gameMode === "orbito" ? "text-pink-400" : gameMode === "pente" ? "text-teal-400" : gameMode === "chain_triangle" ? "text-yellow-400" : gameMode === "shobu" ? "text-cyan-400" : gameMode === "yinsh" ? "text-emerald-400" : gameMode === "onitama" ? "text-red-400" : gameMode === "baduk" ? "text-zinc-300" : gameMode === "quarto" ? "text-amber-400" : gameMode === "pylos" ? "text-sky-400" : gameState.wallGoVersion === "v2" ? "text-amber-400" : "text-blue-400"}`}>
+                <h2 className={`text-sm sm:text-lg font-black italic leading-none whitespace-nowrap pr-1.5 ${gameMode === "corsa" ? "text-orange-400" : gameMode === "amazons" ? "text-purple-400" : gameMode === "domineering" ? "text-rose-400" : gameMode === "abalone" ? "text-slate-300" : gameMode === "hex" ? "text-fuchsia-400" : gameMode === "orbito" ? "text-pink-400" : gameMode === "pente" ? "text-teal-400" : gameMode === "chain_triangle" ? "text-yellow-400" : gameMode === "shobu" ? "text-cyan-400" : gameMode === "yinsh" ? "text-emerald-400" : gameMode === "onitama" ? "text-red-400" : gameMode === "baduk" ? "text-zinc-300" : gameMode === "quarto" ? "text-amber-400" : gameMode === "pylos" ? "text-sky-400" : gameMode === "thera" ? "text-cyan-300" : gameMode === "encircle" ? "text-lime-300" : gameState.wallGoVersion === "v2" ? "text-amber-400" : "text-blue-400"}`}>
                   {gameMode === "corsa"
                     ? "QUORIDOR"
                     : gameMode === "amazons"
@@ -11403,9 +13390,13 @@ useEffect(() => {
                                             ? "QUARTO"
                                             : gameMode === "pylos"
                                               ? "PYLOS"
-                                              : gameState.wallGoVersion === "v2"
-                                                ? "WALL GO II"
-                                                : "WALL GO AI"}
+                                              : gameMode === "thera"
+                                                ? "THERA TOWERS"
+                                                : gameMode === "encircle"
+                                                  ? "ENCIRCLE"
+                                                  : gameState.wallGoVersion === "v2"
+                                                    ? "WALL GO II"
+                                                    : "WALL GO AI"}
                 </h2>
               </div>
             </div>
@@ -11431,6 +13422,8 @@ useEffect(() => {
                     else if (gameMode === "baduk") setIsBadukRulesOpen(true);
                     else if (gameMode === "quarto") setIsQuartoRulesOpen(true);
                     else if (gameMode === "pylos") setIsPylosRulesOpen(true);
+                    else if (gameMode === "thera") setIsTheraRulesOpen(true);
+                    else if (gameMode === "encircle") setIsEncircleRulesOpen(true);
                     else setIsRulesOpen(true);
                   }}
                   className="w-10 h-10 bg-slate-800 rounded-full flex items-center justify-center hover:bg-slate-700 transition-colors border border-white/10"
@@ -11438,18 +13431,24 @@ useEffect(() => {
                 >
                   ❓
                 </button>
-                {!onlineMatchSession && (
-                  <button
-                    onClick={saveGameAndExit}
-                    className="px-3 h-10 bg-blue-600/80 rounded-full flex items-center justify-center hover:bg-blue-500 transition-colors border border-blue-400/30 text-xs font-bold uppercase"
-                    aria-label="Salva e Esci"
-                  >
-                    💾 {language === "it" ? "Salva" : "Save"}
-                  </button>
-                )}
+                {!onlineMatchSession &&
+                  gameState.status !== "scoring" &&
+                  !gameState.winner && (
+                    <button
+                      onClick={saveGameAndExit}
+                      className="px-3 h-10 bg-blue-600/80 rounded-full flex items-center justify-center hover:bg-blue-500 transition-colors border border-blue-400/30 text-xs font-bold uppercase"
+                      aria-label="Salva e Esci"
+                    >
+                      💾 {language === "it" ? "Salva" : "Save"}
+                    </button>
+                  )}
                 <button
                   onClick={() => {
-                    if (onlineMatchSession) {
+                    if (gameState.status === "scoring") {
+                      finalizeBadukScoringAndExit();
+                    } else if (Boolean(gameState.winner)) {
+                      resetGameToMenu();
+                    } else if (onlineMatchSession) {
                       if ((gameState.gameMode || gameMode) === "baduk") {
                         setIsBadukOnlineExitModalOpen(true);
                       } else {
@@ -11482,7 +13481,7 @@ useEffect(() => {
             </div>
           )}
 
-          {gameMode !== "onitama" && gameMode !== "quarto" && gameMode !== "pylos" && (
+          {gameMode !== "onitama" && gameMode !== "quarto" && gameMode !== "pylos" && gameMode !== "thera" && gameMode !== "encircle" && (
             <div
               className={`grid gap-2 flex-shrink-0 ${gameState.players.length === 2 ? "grid-cols-2" : gameState.players.length === 3 ? "grid-cols-3" : "grid-cols-4"}`}
             >
@@ -11533,10 +13532,10 @@ useEffect(() => {
             </div>
           )}
 
-          <div className={`flex-1 flex flex-col items-center justify-center relative ${gameMode === "quarto" || gameMode === "pylos" ? "mt-0" : "mt-2 md:mt-0"} min-h-0 w-full overflow-hidden`}>
+          <div className={`flex-1 flex flex-col items-center justify-center relative ${gameMode === "quarto" || gameMode === "pylos" || gameMode === "thera" || gameMode === "encircle" ? "mt-0" : "mt-2 md:mt-0"} min-h-0 w-full overflow-hidden`}>
             <div
-              className={`w-full h-full flex items-center justify-center px-0 py-1 ${!isMyTurnOnline ? "pointer-events-none select-none opacity-90" : ""}`}
-              style={gameMode === "quarto" || gameMode === "pylos" ? undefined : { containerType: "size" }}
+              className={`w-full h-full flex items-center justify-center px-0 py-1 ${!isMyTurnOnline ? (gameMode === "thera" || gameMode === "encircle" ? "select-none" : "pointer-events-none select-none opacity-90") : ""}`}
+              style={gameMode === "quarto" || gameMode === "pylos" || gameMode === "thera" || gameMode === "encircle" ? undefined : { containerType: "size" }}
             >
               {gameMode === "chain_triangle" ? (
                 <ChainTriangleBoard chainState={gameState.chainTriangleState} onPegClick={handleChainTrianglePegClick} />
@@ -11573,6 +13572,41 @@ useEffect(() => {
                       localStorage.setItem("wallgo_pylos_view_mode", mode);
                     } catch (e) {}
                   }}
+                />
+              ) : gameMode === "thera" && gameState.theraState ? (
+                <TheraBoard
+                  theraState={gameState.theraState}
+                  currentPlayerId={currentPlayer?.id || 1}
+                  onSetupPlace={handleTheraSetupPlace}
+                  onMoveWorker={handleTheraMoveWorker}
+                  onBuildAt={handleTheraBuildAt}
+                  onCancelMove={handleTheraCancelMove}
+                  canCancelMove={!onlineMatchSession && isUserTurn && !isAIThinking && gameState.theraState.phase === "build"}
+                  isUserTurn={isUserTurn && !isAIThinking}
+                  isAIThinking={isAIThinking}
+                  player1Name={gameState.players[0]?.name || userName || "Player 1"}
+                  player2Name={gameState.players[1]?.name || "AI"}
+                  language={language}
+                  boardStyle={theraBoardStyle}
+                  viewMode={theraViewMode}
+                  onChangeViewMode={(mode) => {
+                    setTheraViewMode(mode);
+                    try {
+                      localStorage.setItem("wallgo_thera_view_mode", mode);
+                    } catch (e) {}
+                  }}
+                />
+              ) : gameMode === "encircle" && gameState.encircleState ? (
+                <EncircleBoard
+                  encircleState={gameState.encircleState}
+                  currentPlayerId={(currentPlayer?.id === 2 ? 2 : 1) as 1 | 2}
+                  isUserTurn={isUserTurn && !isAIThinking && isMyTurnOnline}
+                  isAIThinking={isAIThinking}
+                  language={language}
+                  boardStyle={encircleBoardStyle}
+                  player1Name={gameState.players[0]?.name || userName || "Player 1"}
+                  player2Name={gameState.players[1]?.name || "AI"}
+                  onAction={handleEncircleAction}
                 />
               ) : gameMode === "yinsh" && gameState.yinshState ? (
                 <YinshBoard gameState={gameState.yinshState} onPointClick={handleYinshPointClick} currentPlayerId={currentPlayer.id} />
@@ -12614,7 +14648,10 @@ useEffect(() => {
               </button>
 
               {/* Pulsante Salva - presente accanto ai tasti < > solo nelle partite multiplayer a Baduk/Go non ancora terminate */}
-              {onlineMatchSession && gameState.status !== "ended" && (
+              {onlineMatchSession &&
+                gameState.status !== "ended" &&
+                gameState.status !== "scoring" &&
+                !gameState.winner && (
                 <button
                   onClick={() => handleSaveOnlineBadukGame(false)}
                   disabled={isSavingOnlineBaduk}
@@ -12716,14 +14753,14 @@ useEffect(() => {
           ) : gameState.status === "ended" ? (
             <div
               className={
-                gameMode === "quarto" || gameMode === "pylos"
+                gameMode === "quarto" || gameMode === "pylos" || gameMode === "thera" || gameMode === "encircle"
                   ? "absolute bottom-2 inset-x-3 z-30 w-auto max-w-sm mx-auto animate-in slide-in-from-bottom duration-500 fade-in"
                   : "mt-auto p-4 w-full max-w-sm mx-auto animate-in slide-in-from-bottom duration-500 fade-in"
               }
             >
               <div
                 className={
-                  gameMode === "quarto" || gameMode === "pylos"
+                  gameMode === "quarto" || gameMode === "pylos" || gameMode === "thera" || gameMode === "encircle"
                     ? "bg-slate-900/65 backdrop-blur-[2px] p-4 rounded-[2rem] border-2 border-slate-600/80 shadow-2xl flex flex-col items-center gap-3"
                     : "bg-slate-900/95 p-6 rounded-[2.5rem] border-2 border-slate-700 shadow-2xl flex flex-col items-center gap-5"
                 }
@@ -12763,6 +14800,32 @@ useEffect(() => {
                         : language === "it"
                           ? "⏳ Riserva avversaria esaurita!"
                           : "⏳ Opponent ran out of spheres!"}
+                    </p>
+                  )}
+                  {gameState.gameMode === "thera" && gameState.theraState?.winReason && (
+                    <p className="text-xs font-bold text-cyan-200 mt-1.5 uppercase text-center bg-cyan-500/15 px-3 py-1 rounded-full border border-cyan-400/35 w-fit mx-auto">
+                      {gameState.theraState.winReason === "summit"
+                        ? language === "it"
+                          ? "🏛️ Vetta di livello 3 raggiunta!"
+                          : "🏛️ Level 3 summit reached!"
+                        : language === "it"
+                          ? "🔒 Costruttori avversari bloccati!"
+                          : "🔒 Opponent builders trapped!"}
+                    </p>
+                  )}
+                  {gameState.gameMode === "encircle" && gameState.encircleState?.winReason && (
+                    <p className="text-xs font-bold text-lime-200 mt-1.5 uppercase text-center bg-lime-500/15 px-3 py-1 rounded-full border border-lime-400/35 w-fit mx-auto">
+                      {gameState.encircleState.winReason === "encircled"
+                        ? language === "it"
+                          ? "⬡ Quartier Generale accerchiato!"
+                          : "⬡ Enemy HQ encircled!"
+                        : gameState.encircleState.winReason === "mutual_encirclement"
+                          ? language === "it"
+                            ? "⚖️ Doppio accerchiamento simultaneo!"
+                            : "⚖️ Simultaneous mutual encirclement!"
+                          : language === "it"
+                            ? "⏳ Stallo tattico!"
+                            : "⏳ Tactical stalemate!"}
                     </p>
                   )}
                   {gameState.gameMode === "pente" && gameState.winner !== "draw" && !gameState.winningLine && (
@@ -12900,6 +14963,16 @@ useEffect(() => {
                               icon: "🔺",
                               name: language === "it" ? "Maestro Pylos" : "Pylos Master",
                             },
+                            {
+                              id: "thera_hard",
+                              icon: "🏛️",
+                              name: language === "it" ? "Maestro Thera" : "Thera Master",
+                            },
+                            {
+                              id: "encircle_hard",
+                              icon: "⬡",
+                              name: language === "it" ? "Generale Encircle" : "Encircle General",
+                            },
                           ].find((b) => b.id === badgeId);
                           return badgeInfo ? (
                             <div
@@ -12921,6 +14994,68 @@ useEffect(() => {
                 )}
 
                 <div className="w-full h-px bg-white/10" />
+                {(gameState.gameMode || gameMode) === "baduk" && (
+                  <div className="w-full flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSaveBadukSgf}
+                      className={`flex-1 py-3 px-3.5 rounded-2xl font-black text-xs sm:text-sm uppercase tracking-wider border transition-all active:scale-95 flex items-center justify-center gap-2 shadow-lg ${
+                        badukSgfFeedback === "saved" || badukSgfFeedback === "shared"
+                          ? "bg-emerald-600 border-emerald-400/70 text-white"
+                          : "bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/60 text-amber-200"
+                      }`}
+                    >
+                      {badukSgfFeedback === "saved" || badukSgfFeedback === "shared" ? (
+                        <Check className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <Download className="w-4 h-4 shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {badukSgfFeedback === "saved"
+                          ? language === "it"
+                            ? "Salvato (.sgf)"
+                            : "Saved (.sgf)"
+                          : badukSgfFeedback === "shared"
+                            ? language === "it"
+                              ? "Condiviso (.sgf)"
+                              : "Shared (.sgf)"
+                            : language === "it"
+                              ? "Salva partita (.sgf)"
+                              : language === "fr"
+                                ? "Enregistrer (.sgf)"
+                                : language === "de"
+                                  ? "Partie speichern (.sgf)"
+                                  : language === "es"
+                                    ? "Guardar partida (.sgf)"
+                                    : "Save Game (.sgf)"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCopyBadukSgf}
+                      title={language === "it" ? "Copia testo SGF" : "Copy SGF text"}
+                      aria-label={language === "it" ? "Copia testo SGF" : "Copy SGF text"}
+                      className={`px-3.5 py-3 rounded-2xl font-black text-xs uppercase border transition-all active:scale-95 flex items-center justify-center gap-1.5 shrink-0 ${
+                        badukSgfFeedback === "copied"
+                          ? "bg-emerald-600 border-emerald-400/70 text-white"
+                          : "bg-slate-800 hover:bg-slate-700 border-white/15 text-slate-200"
+                      }`}
+                    >
+                      {badukSgfFeedback === "copied" ? (
+                        <Check className="w-4 h-4" />
+                      ) : (
+                        <Copy className="w-4 h-4" />
+                      )}
+                      <span className="text-[10px]">
+                        {badukSgfFeedback === "copied"
+                          ? language === "it"
+                            ? "Copiato"
+                            : "Copied"
+                          : "SGF"}
+                      </span>
+                    </button>
+                  </div>
+                )}
                 {(onlineMatchSession?.isInviter || postOnlineInviteSession?.isInviter) ? (
                   <div className="w-full flex flex-col gap-2.5">
                     <button
@@ -13064,6 +15199,21 @@ useEffect(() => {
                               gameState.pylosState.phase === "recover"
                                 ? (language === "it" ? "RECUPERO SFERE" : "RECOVER SPHERES")
                                 : (language === "it" ? "MUOVI SFERA" : "MOVE SPHERE")
+                            )
+                        : (gameState.gameMode === "thera" && gameState.theraState)
+                          ? (
+                              gameState.theraState.phase === "setup"
+                                ? (language === "it" ? "PIAZZA COSTRUTTORI" : "PLACE BUILDERS")
+                                : gameState.theraState.phase === "move"
+                                  ? (language === "it" ? "MUOVI COSTRUTTORE" : "MOVE BUILDER")
+                                  : (language === "it" ? "COSTRUISCI TORRE" : "BUILD TOWER")
+                            )
+                        : (gameState.gameMode === "encircle" && gameState.encircleState)
+                          ? (
+                              gameState.encircleState.playerTurns[(currentPlayer?.id === 2 ? 2 : 1)] === 3 &&
+                              gameState.encircleState.reserves[(currentPlayer?.id === 2 ? 2 : 1)].hq > 0
+                                ? (language === "it" ? "PIAZZA IL QG!" : "DEPLOY HQ!")
+                                : (language === "it" ? "SCHIERA O MUOVI" : "DEPLOY OR MOVE")
                             )
                         : (gameState.gameMode === "baduk" || gameState.gameMode === "pente" || gameState.gameMode === "hex" || gameState.gameMode === "domineering")
                           ? (gameState.consecutivePasses > 0 
@@ -13878,6 +16028,8 @@ useEffect(() => {
                       else if (gameMode === "baduk") setIsBadukRulesOpen(true);
                       else if (gameMode === "quarto") setIsQuartoRulesOpen(true);
                       else if (gameMode === "pylos") setIsPylosRulesOpen(true);
+                      else if (gameMode === "thera") setIsTheraRulesOpen(true);
+                      else if (gameMode === "encircle") setIsEncircleRulesOpen(true);
                       else setIsRulesOpen(true);
                     }}
                     className="w-full py-3.5 bg-blue-600 rounded-xl font-black text-base uppercase tracking-wider shadow-lg active:scale-95 transition-transform flex items-center justify-center gap-3"
@@ -14240,7 +16392,7 @@ useEffect(() => {
                               )}
                           </div>
                         </div>
-                      ) : gameMode === "quarto" || gameMode === "pylos" ? (
+                      ) : gameMode === "quarto" || gameMode === "pylos" || gameMode === "thera" || gameMode === "encircle" ? (
                         <div className="space-y-1.5 flex flex-col">
                           <label className="text-[9px] font-black text-slate-500 uppercase px-1 tracking-widest text-emerald-400">
                             {language === "it"
@@ -14259,12 +16411,18 @@ useEffect(() => {
                                 if (gameMode === "quarto") {
                                   setQuartoBoardStyle("neon");
                                   localStorage.setItem("wallgo_quarto_board_style", "neon");
-                                } else {
+                                } else if (gameMode === "pylos") {
                                   setPylosBoardStyle("neon");
                                   localStorage.setItem("wallgo_pylos_board_style", "neon");
+                                } else if (gameMode === "encircle") {
+                                  setEncircleBoardStyle("neon");
+                                  localStorage.setItem("wallgo_encircle_board_style", "neon");
+                                } else {
+                                  setTheraBoardStyle("neon");
+                                  localStorage.setItem("wallgo_thera_board_style", "neon");
                                 }
                               }}
-                              className={`flex-1 py-2 rounded-xl font-bold transition-colors border ${(gameMode === "quarto" ? quartoBoardStyle : pylosBoardStyle) === "neon" ? "bg-emerald-600 border-emerald-500 text-white" : "bg-slate-800 border-transparent text-slate-400"}`}
+                              className={`flex-1 py-2 rounded-xl font-bold transition-colors border ${(gameMode === "quarto" ? quartoBoardStyle : gameMode === "pylos" ? pylosBoardStyle : gameMode === "encircle" ? encircleBoardStyle : theraBoardStyle) === "neon" ? "bg-emerald-600 border-emerald-500 text-white" : "bg-slate-800 border-transparent text-slate-400"}`}
                             >
                               Neon
                             </button>
@@ -14273,12 +16431,18 @@ useEffect(() => {
                                 if (gameMode === "quarto") {
                                   setQuartoBoardStyle("classic");
                                   localStorage.setItem("wallgo_quarto_board_style", "classic");
-                                } else {
+                                } else if (gameMode === "pylos") {
                                   setPylosBoardStyle("classic");
                                   localStorage.setItem("wallgo_pylos_board_style", "classic");
+                                } else if (gameMode === "encircle") {
+                                  setEncircleBoardStyle("classic");
+                                  localStorage.setItem("wallgo_encircle_board_style", "classic");
+                                } else {
+                                  setTheraBoardStyle("classic");
+                                  localStorage.setItem("wallgo_thera_board_style", "classic");
                                 }
                               }}
-                              className={`flex-1 py-2 rounded-xl font-bold transition-colors border ${(gameMode === "quarto" ? quartoBoardStyle : pylosBoardStyle) === "classic" ? "bg-emerald-600 border-emerald-500 text-white" : "bg-slate-800 border-transparent text-slate-400"}`}
+                              className={`flex-1 py-2 rounded-xl font-bold transition-colors border ${(gameMode === "quarto" ? quartoBoardStyle : gameMode === "pylos" ? pylosBoardStyle : gameMode === "encircle" ? encircleBoardStyle : theraBoardStyle) === "classic" ? "bg-emerald-600 border-emerald-500 text-white" : "bg-slate-800 border-transparent text-slate-400"}`}
                             >
                               {language === "it"
                                 ? "Classico"
@@ -14332,6 +16496,61 @@ useEffect(() => {
                                     } catch (e) {}
                                   }}
                                   className={`flex-1 py-2 rounded-xl font-bold transition-colors border ${pylosViewMode === "2d" ? "bg-sky-600 border-sky-400 text-white" : "bg-slate-800 border-transparent text-slate-400"}`}
+                                >
+                                  {language === "it"
+                                    ? "2D Dall'Alto"
+                                    : language === "fr"
+                                      ? "2D Vue du Dessus"
+                                      : language === "de"
+                                        ? "2D Draufsicht"
+                                        : language === "es"
+                                          ? "2D Cenital"
+                                          : "2D Top-Down"}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                          {gameMode === "thera" && (
+                            <div className="space-y-1.5 flex flex-col pt-1.5">
+                              <label className="text-[9px] font-black text-slate-500 uppercase px-1 tracking-widest text-cyan-300">
+                                {language === "it"
+                                  ? "Visualizzazione Scacchiera"
+                                  : language === "fr"
+                                    ? "Vue du Plateau"
+                                    : language === "de"
+                                      ? "Brett-Ansicht"
+                                      : language === "es"
+                                        ? "Vista del Tablero"
+                                        : "Board View"}
+                              </label>
+                              <div className="flex items-center gap-2 px-1">
+                                <button
+                                  onClick={() => {
+                                    setTheraViewMode("3d");
+                                    try {
+                                      localStorage.setItem("wallgo_thera_view_mode", "3d");
+                                    } catch (e) {}
+                                  }}
+                                  className={`flex-1 py-2 rounded-xl font-bold transition-colors border ${theraViewMode === "3d" ? "bg-cyan-600 border-cyan-400 text-white" : "bg-slate-800 border-transparent text-slate-400"}`}
+                                >
+                                  {language === "it"
+                                    ? "3D Torri"
+                                    : language === "fr"
+                                      ? "3D Tours"
+                                      : language === "de"
+                                        ? "3D Türme"
+                                        : language === "es"
+                                          ? "3D Torres"
+                                          : "3D Towers"}
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    setTheraViewMode("2d");
+                                    try {
+                                      localStorage.setItem("wallgo_thera_view_mode", "2d");
+                                    } catch (e) {}
+                                  }}
+                                  className={`flex-1 py-2 rounded-xl font-bold transition-colors border ${theraViewMode === "2d" ? "bg-cyan-600 border-cyan-400 text-white" : "bg-slate-800 border-transparent text-slate-400"}`}
                                 >
                                   {language === "it"
                                     ? "2D Dall'Alto"
@@ -14611,7 +16830,8 @@ useEffect(() => {
                 </div>
 
                 <button
-                  onClick={() => {
+                  disabled={pwaUpdateCheckStatus === "checking" || pwaUpdateCheckStatus === "updating"}
+                  onClick={async () => {
                     Logger.info("Controllo aggiornamenti in corso...");
                     if (Capacitor.isNativePlatform()) {
                       if (
@@ -14624,23 +16844,70 @@ useEffect(() => {
                         window.open("https://play.google.com/apps/internaltest/4701630510403699104", "_system");
                       }
                     } else {
-                      if (
-                        window.confirm(
-                          language === "it"
-                            ? "Vuoi cercare e installare l'ultimo aggiornamento disponibile? L'app verrà riavviata."
-                            : "Do you want to check and install the latest available update? The app will restart.",
-                        )
-                      ) {
-                        window.location.reload();
+                      setPwaUpdateCheckStatus("checking");
+                      const result = await checkForPWAUpdate();
+                      if (result === "updating") {
+                        setPwaUpdateCheckStatus("updating");
+                      } else {
+                        setPwaUpdateCheckStatus("up-to-date");
+                        window.setTimeout(() => {
+                          setPwaUpdateCheckStatus((prev) =>
+                            prev === "up-to-date" ? "idle" : prev,
+                          );
+                        }, 4000);
                       }
                     }
                   }}
-                  className="w-full py-2.5 bg-emerald-600/20 hover:bg-emerald-600/40 border border-emerald-500/50 text-emerald-400 rounded-xl font-black text-xs uppercase tracking-wider transition-colors flex items-center justify-center gap-2"
+                  className="w-full py-2.5 bg-emerald-600/20 hover:bg-emerald-600/40 disabled:opacity-70 border border-emerald-500/50 text-emerald-400 rounded-xl font-black text-xs uppercase tracking-wider transition-colors flex items-center justify-center gap-2"
                 >
-                  🔄{" "}
-                  {language === "it"
-                    ? "Cerca Aggiornamenti"
-                    : "Check for Updates"}
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${
+                      pwaUpdateCheckStatus === "checking" || pwaUpdateCheckStatus === "updating"
+                        ? "animate-spin"
+                        : ""
+                    }`}
+                  />
+                  <span>
+                    {pwaUpdateCheckStatus === "checking"
+                      ? language === "it"
+                        ? "Controllo in corso..."
+                        : language === "fr"
+                          ? "Vérification..."
+                          : language === "de"
+                            ? "Suche nach Updates..."
+                            : language === "es"
+                              ? "Buscando..."
+                              : "Checking..."
+                      : pwaUpdateCheckStatus === "updating"
+                        ? language === "it"
+                          ? "Nuova versione trovata! Aggiornamento..."
+                          : language === "fr"
+                            ? "Mise à jour trouvée !"
+                            : language === "de"
+                              ? "Update gefunden! Aktualisierung..."
+                              : language === "es"
+                                ? "¡Actualización encontrada!"
+                                : "Update found! Reloading..."
+                        : pwaUpdateCheckStatus === "up-to-date"
+                          ? language === "it"
+                            ? `App già aggiornata (v${APP_VERSION})`
+                            : language === "fr"
+                              ? `App à jour (v${APP_VERSION})`
+                              : language === "de"
+                                ? `App aktuell (v${APP_VERSION})`
+                                : language === "es"
+                                  ? `App actualizada (v${APP_VERSION})`
+                                  : `App is up to date (v${APP_VERSION})`
+                          : language === "it"
+                            ? "Cerca Aggiornamenti"
+                            : language === "fr"
+                              ? "Vérifier les mises à jour"
+                              : language === "de"
+                                ? "Nach Updates suchen"
+                                : language === "es"
+                                  ? "Buscar actualizaciones"
+                                  : "Check for Updates"}
+                  </span>
                 </button>
 
                 <div className="flex justify-between items-center">
@@ -15342,6 +17609,34 @@ useEffect(() => {
                     </button>
                   );
                 }
+                if (historyMode === "thera") {
+                  return (
+                    <button
+                      onClick={() => {
+                        setIsHistoryOpen(false);
+                        setIsTheraRulesOpen(true);
+                      }}
+                      className="w-full mt-6 py-3 bg-slate-800 rounded-2xl font-black text-sm text-cyan-300 border border-cyan-400/30 hover:bg-slate-700 transition-colors active:scale-95 flex items-center justify-center gap-2"
+                    >
+                      <span>❓</span>
+                      <span>{language === "it" ? "COME SI GIOCA? (THERA TOWERS)" : language === "fr" ? "COMMENT JOUER ? (THERA TOWERS)" : language === "de" ? "SPIELANLEITUNG (THERA TOWERS)" : language === "es" ? "¿CÓMO JUGAR? (THERA TOWERS)" : "HOW TO PLAY? (THERA TOWERS)"}</span>
+                    </button>
+                  );
+                }
+                if (historyMode === "encircle") {
+                  return (
+                    <button
+                      onClick={() => {
+                        setIsHistoryOpen(false);
+                        setIsEncircleRulesOpen(true);
+                      }}
+                      className="w-full mt-6 py-3 bg-slate-800 rounded-2xl font-black text-sm text-lime-300 border border-lime-400/30 hover:bg-slate-700 transition-colors active:scale-95 flex items-center justify-center gap-2"
+                    >
+                      <span>❓</span>
+                      <span>{language === "it" ? "COME SI GIOCA? (ENCIRCLE)" : language === "fr" ? "COMMENT JOUER ? (ENCIRCLE)" : language === "de" ? "SPIELANLEITUNG (ENCIRCLE)" : language === "es" ? "¿CÓMO JUGAR? (ENCIRCLE)" : "HOW TO PLAY? (ENCIRCLE)"}</span>
+                    </button>
+                  );
+                }
                 const isUnlocked = 
                   isModeUnlocked(historyMode);
                 
@@ -15374,7 +17669,11 @@ useEffect(() => {
                                 'shobu': "Shobu",
                                 'yinsh': "Yinsh",
                                 'onitama': "Onitama",
-                                'baduk': "Baduk / Go"
+                                'baduk': "Baduk / Go",
+                                'quarto': "Quarto",
+                                'pylos': "Pylos",
+                                'thera': "Thera Towers",
+                                'encircle': "Encircle"
                               };
                               const gameName = historyMode ? (infoMapping[historyMode] || historyMode) : "Unknown";
                               const today = new Date();
@@ -17247,6 +19546,498 @@ useEffect(() => {
           </div>
         </div>
       )}
+      {isTheraRulesOpen && (
+        <div className="fixed inset-0 z-[2000] bg-black/85 backdrop-blur-md flex items-center justify-center p-2">
+          <div className="w-full max-w-2xl bg-slate-900 rounded-[2.5rem] p-6 flex flex-col max-h-[95vh] animate-in slide-in-from-bottom duration-300 shadow-2xl border border-cyan-400/30">
+            <div className="flex justify-between items-center mb-6">
+              <h2 className="text-xl sm:text-2xl font-black italic text-cyan-300 uppercase tracking-tight flex items-center gap-3">
+                <span className="text-3xl">🏛️</span>
+                {language === "it"
+                  ? "COME SI GIOCA"
+                  : language === "fr"
+                    ? "COMMENT JOUER"
+                    : language === "de"
+                      ? "SPIELREGELN"
+                      : language === "es"
+                        ? "CÓMO JUGAR"
+                        : "HOW TO PLAY"}{" "}
+                (THERA TOWERS)
+              </h2>
+              <button
+                onClick={() => setIsTheraRulesOpen(false)}
+                className="w-8 h-8 bg-slate-800 rounded-full font-black text-white hover:bg-slate-700 transition-colors shrink-0"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="overflow-y-auto pr-2 custom-scrollbar space-y-6 flex-1">
+              <div className="space-y-4">
+                <div className="bg-slate-800/60 p-4 rounded-2xl border border-cyan-500/20">
+                  <h3 className="text-sm font-black text-cyan-300 uppercase mb-2 tracking-wider">
+                    {language === "it"
+                      ? "1. Scopo del Gioco"
+                      : language === "fr"
+                        ? "1. But du Jeu"
+                        : language === "de"
+                          ? "1. Spielziel"
+                          : language === "es"
+                            ? "1. Objetivo del Juego"
+                            : "1. Objective"}
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-300 font-semibold leading-relaxed">
+                    {language === "it"
+                      ? "Thera Towers è un gioco di strategia astratta tridimensionale ambientato su un'isola cicladica 5×5. Vinci immediatamente se porti uno dei tuoi due Costruttori su una torre di Livello 3, oppure se blocchi completamente entrambi i Costruttori avversari."
+                      : language === "fr"
+                        ? "Thera Towers est un jeu de stratégie abstrait en 3D sur une île cycladique 5×5. Vous gagnez immédiatement si l'un de vos deux Bâtisseurs monte au Niveau 3 d'une tour, ou si vous bloquez totalement les deux Bâtisseurs adverses."
+                        : language === "de"
+                          ? "Thera Towers ist ein abstraktes 3D-Strategiespiel auf einer 5×5-Kykladeninsel. Du gewinnst sofort, wenn einer deiner beiden Baumeister Ebene 3 eines Turms erklimmt oder wenn beide gegnerischen Baumeister vollständig blockiert sind."
+                          : language === "es"
+                            ? "Thera Towers es un juego de estrategia abstracta en 3D sobre una isla cicládica 5×5. Ganas al instante si uno de tus dos Constructores sube al Nivel 3 de una torre, o si bloqueas por completo a los dos Constructores rivales."
+                            : "Thera Towers is a 3D abstract strategy game set on a 5×5 Cycladic island. You win immediately by moving one of your two Builders onto a Level 3 tower, or by completely trapping both opponent Builders."}
+                  </p>
+                </div>
+
+                <div className="bg-slate-800/60 p-4 rounded-2xl border border-white/10">
+                  <h3 className="text-sm font-black text-cyan-300 uppercase mb-2 tracking-wider">
+                    {language === "it"
+                      ? "2. Posizionamento Iniziale"
+                      : language === "fr"
+                        ? "2. Placement Initial"
+                        : language === "de"
+                          ? "2. Startaufstellung"
+                          : language === "es"
+                            ? "2. Colocación Inicial"
+                            : "2. Initial Setup"}
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-300 font-semibold leading-relaxed">
+                    {language === "it"
+                      ? "All'inizio della partita i due giocatori piazzano alternativamente i propri 2 Costruttori (4 pedine in totale) su qualsiasi casella libera della scacchiera 5×5."
+                      : language === "fr"
+                        ? "En début de partie, les deux joueurs placent tour à tour leurs 2 Bâtisseurs (4 pions au total) sur n'importe quelle case libre de la grille 5×5."
+                        : language === "de"
+                          ? "Zu Spielbeginn setzen beide Spieler abwechselnd ihre 2 Baumeister (insgesamt 4 Figuren) auf beliebige freie Felder des 5×5-Bretts."
+                          : language === "es"
+                            ? "Al inicio de la partida, ambos jugadores colocan alternativamente sus 2 Constructores (4 piezas en total) en cualquier casilla libre del tablero 5×5."
+                            : "At the start of the match, both players alternate placing their 2 Builders (4 pawns total) onto any unoccupied squares of the 5×5 island."}
+                  </p>
+                </div>
+
+                <div className="bg-slate-800/60 p-4 rounded-2xl border border-white/10">
+                  <h3 className="text-sm font-black text-cyan-300 uppercase mb-2 tracking-wider">
+                    {language === "it"
+                      ? "3. Svolgimento del Turno (Muovi + Costruisci)"
+                      : language === "fr"
+                        ? "3. Déroulement du Tour (Déplacer + Construire)"
+                        : language === "de"
+                          ? "3. Zugablauf (Ziehen + Bauen)"
+                          : language === "es"
+                            ? "3. Desarrollo del Turno (Mover + Construir)"
+                            : "3. Turn Sequence (Move + Build)"}
+                  </h3>
+                  <ul className="list-disc pl-5 text-xs sm:text-sm text-slate-300 font-semibold leading-relaxed space-y-2.5">
+                    <li>
+                      <strong className="text-white">
+                        {language === "it"
+                          ? "Fase 1 — Muovi:"
+                          : language === "fr"
+                            ? "Phase 1 — Déplacer :"
+                            : language === "de"
+                              ? "Phase 1 — Ziehen:"
+                              : language === "es"
+                                ? "Fase 1 — Mover:"
+                                : "Phase 1 — Move:"}
+                      </strong>{" "}
+                      {language === "it"
+                        ? "Scegli uno dei tuoi 2 Costruttori e spostalo di 1 casella in qualsiasi direzione (anche diagonale) su una cella libera senza cupola. Puoi salire al massimo di +1 livello (es. da 0→1, da 1→2, da 2→3), restare allo stesso livello o scendere di qualsiasi altezza (es. da 2→0)."
+                        : language === "fr"
+                          ? "Choisissez l'un de vos 2 Bâtisseurs et déplacez-le d'1 case dans n'importe quelle direction (y compris en diagonale) vers une case libre sans dôme. Vous pouvez monter au maximum d'un niveau (+1), rester au même niveau ou descendre de n'importe quelle hauteur."
+                          : language === "de"
+                            ? "Wähle einen deiner 2 Baumeister und ziehe ihn 1 Feld in eine beliebige Richtung (auch diagonal) auf ein freies Feld ohne Kuppel. Du darfst höchstens +1 Ebene aufsteigen, auf derselben Ebene bleiben oder beliebig tief absteigen."
+                            : language === "es"
+                              ? "Elige uno de tus 2 Constructores y muévelo 1 casilla en cualquier dirección (incluso diagonal) a una casilla libre sin cúpula. Puedes subir como máximo +1 nivel, mantenerte al mismo nivel o bajar cualquier altura."
+                              : "Select one of your 2 Builders and move it 1 step in any direction (including diagonally) onto an unoccupied, undomed space. You may climb up at most +1 level (0→1, 1→2, 2→3), stay flat, or drop down any number of levels."}
+                    </li>
+                    <li>
+                      <strong className="text-white">
+                        {language === "it"
+                          ? "Fase 2 — Costruisci:"
+                          : language === "fr"
+                            ? "Phase 2 — Construire :"
+                            : language === "de"
+                              ? "Phase 2 — Bauen:"
+                              : language === "es"
+                                ? "Fase 2 — Construir:"
+                                : "Phase 2 — Build:"}
+                      </strong>{" "}
+                      {language === "it"
+                        ? "Con lo stesso Costruttore appena mosso, aggiungi 1 piano su una casella adiacente (anche diagonale) libera da pedine e senza cupola: Base (L1) → Piano (L2) → Torre (L3) → Cupola Blu (L4)."
+                        : language === "fr"
+                          ? "Avec le même Bâtisseur qui vient de bouger, ajoutez 1 étage sur une case adjacente (même diagonale) libre et sans dôme : Base (N1) → Étage (N2) → Tour (N3) → Dôme Bleu (N4)."
+                          : language === "de"
+                            ? "Mit demselben eben gezogenen Baumeister baust du 1 Etage auf ein angrenzendes freies Feld ohne Kuppel: Basis (E1) → Etage (E2) → Turm (E3) → Blaue Kuppel (E4)."
+                            : language === "es"
+                              ? "Con el mismo Constructor que acabas de mover, añade 1 piso en una casilla adyacente (incluso diagonal) libre y sin cúpula: Base (N1) → Piso (N2) → Torre (N3) → Cúpula Azul (N4)."
+                              : "With the exact same Builder that just moved, add 1 level to any adjacent (orthogonal or diagonal) unoccupied, undomed square: Base (L1) → Floor (L2) → Tower (L3) → Blue Dome (L4)."}
+                    </li>
+                    <li>
+                      <strong className="text-cyan-300">
+                        {language === "it"
+                          ? "Cupole Blu (Blocco Definitivo):"
+                          : language === "fr"
+                            ? "Dômes Bleus (Blocage Définitif) :"
+                            : language === "de"
+                              ? "Blaue Kuppeln (Endgültige Blockade):"
+                              : language === "es"
+                                ? "Cúpulas Azules (Bloqueo Definitivo):"
+                                : "Blue Domes (Permanent Cap):"}
+                      </strong>{" "}
+                      {language === "it"
+                        ? "Costruire sopra una torre di Livello 3 posiziona una Cupola Blu: nessuno potrà più salire né costruire su quella casella! È l'arma chiave per impedire all'avversario di vincere."
+                        : language === "fr"
+                          ? "Construire sur un Niveau 3 place un Dôme Bleu : plus personne ne peut y monter ni y construire ! C'est l'arme clé pour stopper l'adversaire."
+                          : language === "de"
+                            ? "Ein Bau auf Ebene 3 setzt eine Blaue Kuppel: Niemand kann dieses Feld je wieder betreten oder bebauen! Das wichtigste Mittel zur Verteidigung."
+                            : language === "es"
+                              ? "Construir sobre un Nivel 3 coloca una Cúpula Azul: nadie podrá subir ni construir más ahí. Es la herramienta clave para frenar la victoria rival."
+                              : "Building atop a Level 3 tower places a Blue Dome: no Builder can ever move onto or build on that square again! It is the essential tactical tool to deny your opponent's climb."}
+                    </li>
+                  </ul>
+                </div>
+
+                <div className="bg-slate-800/60 p-4 rounded-2xl border border-amber-500/20">
+                  <h3 className="text-sm font-black text-amber-300 uppercase mb-2 tracking-wider">
+                    {language === "it"
+                      ? "4. Vittoria & Vista 3D / 2D"
+                      : language === "fr"
+                        ? "4. Victoire & Vue 3D / 2D"
+                        : language === "de"
+                          ? "4. Sieg & 3D / 2D-Ansicht"
+                          : language === "es"
+                            ? "4. Victoria y Vista 3D / 2D"
+                            : "4. Victory & 3D / 2D View"}
+                  </h3>
+                  <ul className="list-disc pl-5 text-xs sm:text-sm text-slate-300 font-semibold leading-relaxed space-y-2">
+                    <li>
+                      {language === "it"
+                        ? "Se un tuo Costruttore sale sul Livello 3 durante la fase di movimento, vinci istantaneamente senza dover costruire."
+                        : language === "fr"
+                          ? "Si votre Bâtisseur atteint le Niveau 3 pendant son déplacement, vous gagnez immédiatement sans avoir à construire."
+                          : language === "de"
+                            ? "Erreicht dein Baumeister beim Ziehen Ebene 3, gewinnst du sofort, ohne noch bauen zu müssen."
+                            : language === "es"
+                              ? "Si tu Constructor sube al Nivel 3 durante el movimiento, ganas al instante sin necesidad de construir."
+                              : "If your Builder steps onto Level 3 during the move phase, you win immediately without needing to build."}
+                    </li>
+                    <li>
+                      {language === "it"
+                        ? "Se all'inizio del turno un giocatore non ha mosse legali (oppure non può costruire dopo essersi mosso), perde immediatamente."
+                        : language === "fr"
+                          ? "Si un joueur ne peut ni se déplacer ni construire légalement à son tour, il perd immédiatement."
+                          : language === "de"
+                            ? "Kann ein Spieler zu Beginn seines Zuges nicht legal ziehen (oder nach dem Zug nicht bauen), verliert er sofort."
+                            : language === "es"
+                              ? "Si un jugador no tiene ningún movimiento legal al inicio de su turno (o no puede construir tras moverse), pierde al instante."
+                              : "If a player has no legal moves at the start of their turn (or cannot build after moving), they lose immediately."}
+                    </li>
+                    <li>
+                      {language === "it"
+                        ? "Usa i pulsanti 3D / 2D sopra la plancia per alternare tra la prospettiva isometrica cicladica e la griglia tecnica dall'alto con i livelli numerati."
+                        : language === "fr"
+                          ? "Utilisez les boutons 3D / 2D au-dessus du plateau pour basculer entre la vue isométrique cycladique et la vue tactique de dessus."
+                          : language === "de"
+                            ? "Nutze die 3D / 2D-Schaltflächen über dem Brett, um zwischen der isometrischen Turmansicht und der Draufsicht mit Höhenstufen zu wechseln."
+                            : language === "es"
+                              ? "Usa los botones 3D / 2D sobre el tablero para alternar entre la perspectiva isométrica y la vista cenital con niveles numerados."
+                              : "Use the 3D / 2D toggle above the board to switch seamlessly between the isometric Cycladic view and the top-down tactical level view."}
+                    </li>
+                  </ul>
+                </div>
+              </div>
+
+              <div className="mt-6 flex justify-center pb-2">
+                <a
+                  href="https://www.youtube.com/results?search_query=how+to+play+santorini+board+game"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="bg-red-600/10 w-full hover:bg-red-600/20 border border-red-500/30 text-red-100/90 py-4 rounded-2xl flex items-center justify-center gap-3 font-bold transition-all active:scale-95 shadow-lg shadow-red-900/20"
+                >
+                  <svg className="w-6 h-6 text-red-500 shadow-sm" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.5 12 3.5 12 3.5s-7.505 0-9.377.55a3.016 3.016 0 0 0-2.122 2.136C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.55 9.376.55 9.376.55s7.505 0 9.377-.55a3.016 3.016 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
+                  </svg>
+                  <span>{t.searchTutorialVideo}</span>
+                </a>
+              </div>
+
+              <button
+                onClick={() => {
+                  setIsTheraRulesOpen(false);
+                  setHistoryMode("thera");
+                  setIsHistoryOpen(true);
+                }}
+                className="w-full mt-4 py-3 bg-slate-800 rounded-2xl font-black text-sm text-cyan-300 border border-cyan-400/30 hover:bg-slate-700 transition-colors active:scale-95 flex items-center justify-center gap-2"
+              >
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
+                </svg>
+                {language === "it"
+                  ? "STORIA / CURIOSITÀ"
+                  : language === "fr"
+                    ? "HISTOIRE / ANECDOTES"
+                    : language === "de"
+                      ? "GESCHICHTE / TRIVIA"
+                      : language === "es"
+                        ? "HISTORIA / CURIOSIDADES"
+                        : "HISTORY / TRIVIA"}
+              </button>
+
+              <button
+                onClick={() => setIsTheraRulesOpen(false)}
+                className="w-full mt-4 py-4 bg-cyan-900/30 text-cyan-300 rounded-xl font-black text-base uppercase tracking-wider shadow-lg active:scale-95 transition-transform hover:bg-cyan-900/50 border border-cyan-400/30"
+              >
+                {language === "it"
+                  ? "CHIUDI"
+                  : language === "fr"
+                    ? "FERMER"
+                    : language === "de"
+                      ? "SCHLIESSEN"
+                      : language === "es"
+                        ? "CERRAR"
+                        : "CLOSE"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {isEncircleRulesOpen && (
+        <div className="fixed inset-0 z-[2000] bg-black/85 backdrop-blur-md flex items-center justify-center p-2">
+          <div className="w-full max-w-xl bg-slate-900 rounded-[2.5rem] p-6 flex flex-col max-h-[95vh] animate-in slide-in-from-bottom duration-300 shadow-2xl overflow-y-auto border border-lime-500/25">
+            <div className="flex justify-between items-center mb-5 shrink-0">
+              <div className="flex items-center gap-3">
+                <span className="text-3xl text-lime-300">⬡</span>
+                <div>
+                  <h2 className="text-2xl font-black italic text-lime-300 uppercase tracking-tight leading-none">
+                    ENCIRCLE
+                  </h2>
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-0.5">
+                    {language === "it" ? "Strategia Militare Esagonale" : "Hex Army Strategy"}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setIsEncircleRulesOpen(false)}
+                className="w-8 h-8 bg-slate-800 rounded-full font-black text-white hover:bg-slate-700 transition-colors"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-4 overflow-y-auto pr-1 custom-scrollbar text-slate-300 text-xs sm:text-sm font-medium leading-relaxed">
+              {/* Objective */}
+              <div className="bg-lime-950/35 border border-lime-500/30 rounded-2xl p-4 space-y-1.5">
+                <h3 className="text-xs font-black text-lime-300 uppercase tracking-wider">
+                  🎯 {language === "it" ? "Obiettivo" : language === "fr" ? "Objectif" : language === "de" ? "Ziel" : language === "es" ? "Objetivo" : "Objective"}
+                </h3>
+                <p>
+                  {language === "it"
+                    ? "Circonda completamente su tutti e 6 i lati il Quartier Generale (QG) nemico con qualsiasi combinazione di unità alleate o nemiche per vincere la battaglia!"
+                    : language === "fr"
+                      ? "Encerclez complètement les 6 côtés du Quartier Général (QG) ennemi avec n'importe quelle unité (alliée ou ennemie) pour remporter la victoire !"
+                      : language === "de"
+                        ? "Umzingle alle 6 Seiten des gegnerischen Hauptquartiers (HQ) mit beliebigen eigenen oder gegnerischen Einheiten, um zu gewinnen!"
+                        : language === "es"
+                          ? "¡Rodea por completo los 6 lados del Cuartel General (CG) enemigo con cualquier unidad (aliada o enemiga) para ganar la batalla!"
+                          : "Completely surround all 6 sides of the enemy Headquarters (HQ) with any mix of allied or enemy units to win the battle!"}
+                </p>
+              </div>
+
+              {/* Core Rules */}
+              <div className="bg-slate-800/60 border border-white/10 rounded-2xl p-4 space-y-2">
+                <h3 className="text-xs font-black text-amber-300 uppercase tracking-wider">
+                  ⚙️ {language === "it" ? "Regole Fondamentali" : language === "fr" ? "Règles de Base" : language === "de" ? "Grundregeln" : language === "es" ? "Reglas Básicas" : "Core Rules"}
+                </h3>
+                <ul className="list-disc pl-5 space-y-1.5">
+                  <li>
+                    <strong className="text-white">
+                      {language === "it" ? "Schieramento & Regola del 4° Turno:" : "Deployment & Turn-4 HQ Rule:"}
+                    </strong>{" "}
+                    {language === "it"
+                      ? "Al tuo turno schieri una nuova unità dalla riserva (toccando solo unità alleate dopo il 1° turno) oppure muovi un'unità già in campo. Devi schierare il tuo QG entro il tuo 4° turno e non puoi muovere unità finché il tuo QG non è sul campo."
+                      : "On your turn, either deploy a reserve unit (touching only friendly units after turn 1) or move a unit already on the field. You must deploy your HQ by your 4th turn, and cannot move pieces until your HQ is deployed."}
+                  </li>
+                  <li>
+                    <strong className="text-white">
+                      {language === "it" ? "Formazione Unica:" : "Single Formation:"}
+                    </strong>{" "}
+                    {language === "it"
+                      ? "Tutte le tessere devono restare collegate in un unico blocco continuo. Nessuna unità può muoversi se così facendo dividerebbe lo schieramento in due parti separate."
+                      : "All hex tiles must remain connected as one single unbroken group. No unit may move if doing so would split the formation into two separate groups."}
+                  </li>
+                  <li>
+                    <strong className="text-white">
+                      {language === "it" ? "Libertà di Movimento (Scivolamento):" : "Freedom to Move (Sliding):"}
+                    </strong>{" "}
+                    {language === "it"
+                      ? "Le unità terrestri (QG, Ricognitore, Commando, Gru) scivolano a terra e non possono passare attraverso strettoie chiuse su entrambi i lati. Artiglieria, Carro Armato ed Elicottero possono scavalcare gli ostacoli."
+                      : "Ground units (HQ, Recon, Commando, Crane) slide at ground level and cannot squeeze through narrow gates flanked on both sides. Artillery, Tanks, and Helicopters can bypass gates."}
+                  </li>
+                </ul>
+              </div>
+
+              {/* Base Units */}
+              <div className="bg-slate-800/60 border border-white/10 rounded-2xl p-4 space-y-2.5">
+                <h3 className="text-xs font-black text-lime-300 uppercase tracking-wider">
+                  🪖 {language === "it" ? "Unità Base (11 per esercito)" : "Base Units (11 per army)"}
+                </h3>
+                <div className="space-y-2">
+                  {[
+                    {
+                      type: "hq" as const,
+                      qty: "×1",
+                      name: language === "it" ? "Quartier Generale (QG)" : "Headquarters (HQ)",
+                      desc: language === "it" ? "Si sposta di 1 esagono. Se tutti i suoi 6 lati sono occupati, perdi la partita." : "Slides 1 hex per turn. If all 6 sides are occupied, you lose.",
+                    },
+                    {
+                      type: "recon" as const,
+                      qty: "×3",
+                      name: language === "it" ? "Ricognitore" : "Recon Scout",
+                      desc: language === "it" ? "Scivola di un qualsiasi numero di esagoni lungo il perimetro esterno: veloce e letale per bloccare o accerchiare." : "Slides any number of hexes around the outer perimeter to pin or encircle.",
+                    },
+                    {
+                      type: "mortar" as const,
+                      qty: "×3",
+                      name: language === "it" ? "Artiglieria" : "Artillery",
+                      desc: language === "it" ? "Salta in linea retta scavalcando 1 o più unità fino al primo esagono libero." : "Jumps in a straight line over 1 or more units to the first empty hex.",
+                    },
+                    {
+                      type: "commando" as const,
+                      qty: "×2",
+                      name: language === "it" ? "Commando" : "Commando",
+                      desc: language === "it" ? "Scivola esattamente di 3 esagoni intorno alla formazione senza tornare indietro." : "Slides exactly 3 hexes around the perimeter without backtracking.",
+                    },
+                    {
+                      type: "tank" as const,
+                      qty: "×2",
+                      name: language === "it" ? "Carro Armato" : "Armored Tank",
+                      desc: language === "it" ? "Si muove di 1 esagono e può salire SOPRA altre unità bloccandole e assumendo il controllo della casella." : "Moves 1 hex and can climb ON TOP of other units to pin them and control the hex color.",
+                    },
+                  ].map((u) => (
+                    <div key={u.type} className="flex items-start gap-2.5 bg-slate-900/70 rounded-xl p-2 border border-white/5">
+                      <div className="w-8 h-8 rounded-lg bg-lime-950/70 border border-lime-500/35 flex items-center justify-center shrink-0 mt-0.5">
+                        <svg viewBox="-22 -22 44 44" className="w-6 h-6">
+                          <EncircleUnitIcon type={u.type} color="#d9f99d" accent="#fef08a" />
+                        </svg>
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-black text-white text-xs flex items-center gap-1.5">
+                          <span>{u.name}</span>
+                          <span className="text-[10px] font-bold text-lime-300 bg-lime-500/15 px-1.5 py-0.2 rounded">{u.qty}</span>
+                        </div>
+                        <p className="text-[11px] text-slate-300 leading-snug mt-0.5">{u.desc}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Expansion Units */}
+              <div className="bg-amber-950/25 border border-amber-500/30 rounded-2xl p-4 space-y-2.5">
+                <h3 className="text-xs font-black text-amber-300 uppercase tracking-wider">
+                  ✨ {language === "it" ? "Espansioni (+3 Unità Speciali)" : "Expansions (+3 Special Units)"}
+                </h3>
+                <div className="space-y-2">
+                  {[
+                    {
+                      type: "drone" as const,
+                      qty: "×1",
+                      name: language === "it" ? "Drone" : "Drone",
+                      desc: language === "it" ? "Copia movimento e abilità di qualsiasi unità adiacente (alleata o nemica). Se sale sopra una pila con abilità Carro Armato, resta Carro finché non scende." : "Copies the movement and special ability of any adjacent unit. If elevated on a stack, it moves as a Tank until it drops back down.",
+                    },
+                    {
+                      type: "heli" as const,
+                      qty: "×1",
+                      name: language === "it" ? "Elicottero" : "Helicopter",
+                      desc: language === "it" ? "Sorvola esattamente 2 esagoni occupati sopra la formazione e atterra su un 3° esagono libero: perfetto per atterrare dietro le linee nemiche." : "Flies exactly 2 spaces on top of the formation and lands on an empty 3rd hex—ideal for dropping behind enemy lines.",
+                    },
+                    {
+                      type: "crane" as const,
+                      qty: "×1",
+                      name: language === "it" ? "Gru di Recupero" : "Recovery Crane",
+                      desc: language === "it" ? "Si muove di 1 esagono OPPURE solleva un'unità adiacente (alleata o nemica, non coperta) e la posa su un altro esagono libero adiacente alla Gru. L'unità spostata non può muoversi nel turno successivo." : "Slides 1 hex OR lifts an adjacent unstacked unit (ally or enemy) and drops it on another empty hex adjacent to the Crane. The relocated unit cannot move on the very next turn.",
+                    },
+                  ].map((u) => (
+                    <div key={u.type} className="flex items-start gap-2.5 bg-slate-900/70 rounded-xl p-2 border border-amber-500/15">
+                      <div className="w-8 h-8 rounded-lg bg-amber-950/60 border border-amber-400/35 flex items-center justify-center shrink-0 mt-0.5">
+                        <svg viewBox="-22 -22 44 44" className="w-6 h-6">
+                          <EncircleUnitIcon type={u.type} color="#fde68a" accent="#fef08a" />
+                        </svg>
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-black text-white text-xs flex items-center gap-1.5">
+                          <span>{u.name}</span>
+                          <span className="text-[10px] font-bold text-amber-300 bg-amber-500/15 px-1.5 py-0.2 rounded">{u.qty}</span>
+                        </div>
+                        <p className="text-[11px] text-slate-300 leading-snug mt-0.5">{u.desc}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="mt-4 flex justify-center pb-1">
+                <a
+                  href="https://www.youtube.com/results?search_query=how+to+play+hive+board+game"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="bg-red-600/10 w-full hover:bg-red-600/20 border border-red-500/30 text-red-100/90 py-3.5 rounded-2xl flex items-center justify-center gap-3 font-bold transition-all active:scale-95 shadow-lg shadow-red-900/20"
+                >
+                  <svg className="w-6 h-6 text-red-500 shadow-sm" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.5 12 3.5 12 3.5s-7.505 0-9.377.55a3.016 3.016 0 0 0-2.122 2.136C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.55 9.376.55 9.376.55s7.505 0 9.377-.55a3.016 3.016 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
+                  </svg>
+                  <span>{t.searchTutorialVideo}</span>
+                </a>
+              </div>
+
+              <button
+                onClick={() => {
+                  setIsEncircleRulesOpen(false);
+                  setHistoryMode("encircle");
+                  setIsHistoryOpen(true);
+                }}
+                className="w-full py-3 bg-slate-800 rounded-2xl font-black text-sm text-lime-300 border border-lime-400/30 hover:bg-slate-700 transition-colors active:scale-95 flex items-center justify-center gap-2"
+              >
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
+                </svg>
+                {language === "it"
+                  ? "STORIA / CURIOSITÀ"
+                  : language === "fr"
+                    ? "HISTOIRE / ANECDOTES"
+                    : language === "de"
+                      ? "GESCHICHTE / TRIVIA"
+                      : language === "es"
+                        ? "HISTORIA / CURIOSIDADES"
+                        : "HISTORY / TRIVIA"}
+              </button>
+
+              <button
+                onClick={() => setIsEncircleRulesOpen(false)}
+                className="w-full py-4 bg-lime-900/35 text-lime-300 rounded-xl font-black text-base uppercase tracking-wider shadow-lg active:scale-95 transition-transform hover:bg-lime-900/55 border border-lime-400/35"
+              >
+                {language === "it"
+                  ? "CHIUDI"
+                  : language === "fr"
+                    ? "FERMER"
+                    : language === "de"
+                      ? "SCHLIESSEN"
+                      : language === "es"
+                        ? "CERRAR"
+                        : "CLOSE"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {isPrivacyOpen && (
         <div className="fixed inset-0 z-[2000] bg-black/85 backdrop-blur-md flex items-center justify-center p-2">
           <div className="w-full max-w-xl bg-slate-900 rounded-[2.5rem] p-6 flex flex-col max-h-[95vh] animate-in slide-in-from-bottom duration-300 shadow-2xl overflow-y-auto border border-white/10">
@@ -17410,12 +20201,37 @@ useEffect(() => {
         />
       )}
 
-      {isAdminStatsOpen && (
-        <AdminStatsModal
-          onClose={() => setIsAdminStatsOpen(false)}
-          requirePointsToUnlock={requirePointsToUnlock}
-          onToggleRequirePointsToUnlock={handleToggleRequirePointsToUnlock}
-        />
+      {isAdminMonitorOpen && (
+        <div className="fixed inset-0 z-[9999] w-screen h-[100dvh] bg-slate-950 flex flex-col overflow-hidden">
+          <div className="fixed top-[max(0.65rem,env(safe-area-inset-top))] right-3 z-[10000] flex items-center gap-1.5 bg-slate-900/85 backdrop-blur-md border border-white/15 rounded-full px-2 py-1 shadow-2xl">
+            <a
+              href="https://wall-go-ai-monitor-interesse-giocatori.ai.studio"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-8 h-8 rounded-full flex items-center justify-center text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
+              title={language === "it" ? "Apri nel browser" : "Open in browser"}
+              aria-label={language === "it" ? "Apri nel browser" : "Open in browser"}
+            >
+              <ExternalLink className="w-4 h-4" />
+            </a>
+            <button
+              type="button"
+              onClick={() => setIsAdminMonitorOpen(false)}
+              className="w-8 h-8 rounded-full flex items-center justify-center text-slate-200 hover:text-white hover:bg-rose-500/80 transition-colors"
+              title={t.close}
+              aria-label={t.close}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <iframe
+            src="https://wall-go-ai-monitor-interesse-giocatori.ai.studio"
+            title="Wall Go AI Monitor"
+            className="w-full h-full border-0 flex-1 bg-slate-950"
+            allow="fullscreen; clipboard-read; clipboard-write"
+            allowFullScreen
+          />
+        </div>
       )}
 
       {dailyMissions && (
@@ -17738,7 +20554,7 @@ useEffect(() => {
                   corsa: "Quoridor", dominio: "Wall Go AI", fuga: "Fuga", battaglia: "Battaglia",
                   abalone: "Abalone", pente: "Pente", domineering: "Domineering", orbito: "Orbito",
                   shobu: "Shōbu", yinsh: "YINSH", baduk: "Baduk (Go)", onitama: "Onitama",
-                  chain_triangle: "Chain Triangle", amazons: "Amazons", stratego: "Stratego", quarto: "Quarto", pylos: "Pylos"
+                  chain_triangle: "Chain Triangle", amazons: "Amazons", stratego: "Stratego", quarto: "Quarto", pylos: "Pylos", thera: "Thera Towers", encircle: "Encircle"
                 };
                 return modeLabels[pendingSavedGameInfo.mode] || pendingSavedGameInfo.mode;
               })()}
@@ -17812,6 +20628,12 @@ useEffect(() => {
           isAdmin={isAdmin}
         />
       </div>
+      <PWAUpdateBanner
+        language={language}
+        isInActiveGame={
+          gameState.status === "playing" || gameState.status === "scoring"
+        }
+      />
     </div>
   );
 
