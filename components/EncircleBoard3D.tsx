@@ -38,6 +38,7 @@ export interface EncircleBoard3DProps {
   highlightCoords: HexCoord[];
   validMoveCoords: HexCoord[];
   craneLiftTargets: HexCoord[];
+  introPaused?: boolean;
   onOccupiedHexClick: (coord: HexCoord) => void;
   onEmptyDestClick: (coord: HexCoord) => void;
 }
@@ -108,6 +109,24 @@ function easeOutCubic(t: number): number {
 function easeInOutQuad(t: number): number {
   return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
 }
+
+function easeInOutCubic(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+// Match-start cinematic camera poses:
+// INTRO_START: Low scenic Age-of-Empires valley & river horizon view (Image 1)
+// INTRO_END:   Crisp tilted tactical play view over the hex clearing (Image 2)
+const INTRO_START = {
+  azimuth: -1.16,
+  polar: 1.15,
+  distance: 14.8,
+};
+const INTRO_END = {
+  azimuth: -0.68,
+  polar: 0.54,
+  distance: 18.8,
+};
 
 export const EncircleBoard3D = React.forwardRef<EncircleBoard3DHandle, EncircleBoard3DProps>(
   (props, ref) => {
@@ -193,8 +212,6 @@ export const EncircleBoard3D = React.forwardRef<EncircleBoard3DHandle, EncircleB
       const initW = Math.max(1, container.clientWidth);
       const initH = Math.max(1, container.clientHeight);
       const camera = new THREE.PerspectiveCamera(40, initW / initH, 0.25, 160);
-      camera.position.set(0, 11.2, 11.6);
-      camera.lookAt(0, 0, 0);
 
       // OrbitControls configured for silky RTS battlefield navigation
       const controls = new OrbitControls(camera, renderer.domElement);
@@ -209,18 +226,53 @@ export const EncircleBoard3D = React.forwardRef<EncircleBoard3DHandle, EncircleB
       controls.minPolarAngle = 0.3;
       controls.maxPolarAngle = 1.18; // keeps camera comfortably above the AoE horizon
       controls.target.set(0, 0.15, 0);
-      controls.update();
+
+      const prefersReducedMotion =
+        typeof window !== "undefined" &&
+        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+      const applySphericalCamera = (
+        tx: number,
+        ty: number,
+        tz: number,
+        distance: number,
+        polar: number,
+        azimuth: number
+      ) => {
+        controls.target.set(tx, ty, tz);
+        _spherical.set(distance, polar, azimuth);
+        _offset.setFromSpherical(_spherical);
+        camera.position.copy(controls.target).add(_offset);
+        camera.lookAt(controls.target);
+        controls.update();
+      };
+
+      // Start immediately in Image 1's scenic valley horizon view (or Image 2 directly if reduced motion)
+      const initialPose = prefersReducedMotion ? INTRO_END : INTRO_START;
+      applySphericalCamera(0, 0.15, 0, initialPose.distance, initialPose.polar, initialPose.azimuth);
+
+      // Cinematic match-start intro sweep: Image 1 -> Image 2
+      const introAnim = {
+        active: !prefersReducedMotion,
+        elapsed: 0,
+        holdDuration: 0.55,
+        sweepDuration: 2.25,
+        endTargetX: 0,
+        endTargetZ: 0,
+        endDistance: INTRO_END.distance,
+      };
 
       // Smooth scripted camera transition targets (cleared immediately on manual user drag)
       const camGoal = {
         active: false,
         target: new THREE.Vector3(0, 0.15, 0),
-        distance: 15.8,
-        azimuth: 0,
-        polar: 0.78,
+        distance: INTRO_END.distance,
+        azimuth: INTRO_END.azimuth,
+        polar: INTRO_END.polar,
       };
       const cancelCamGoal = () => {
         camGoal.active = false;
+        introAnim.active = false;
       };
       controls.addEventListener("start", cancelCamGoal);
 
@@ -298,6 +350,7 @@ export const EncircleBoard3D = React.forwardRef<EncircleBoard3DHandle, EncircleB
       const dustEffects: DustRingEffect[] = [];
       let hoveredBeaconKey: string | null = null;
       let lastAppliedTimestamp = -1;
+      let lastSeenPieceSeq = propsRef.current.encircleState.nextPieceSeq;
       let hasInitializedPieces = false;
 
       const spawnDustRing = (x: number, y: number, z: number, colorHex: number) => {
@@ -462,6 +515,19 @@ export const EncircleBoard3D = React.forwardRef<EncircleBoard3DHandle, EncircleB
       const syncBoardState = () => {
         const cur = propsRef.current;
         const { encircleState, boardStyle, selectedBoardHex, craneMode, craneTargetHex, validMoveCoords, craneLiftTargets } = cur;
+
+        // Detect a fresh rematch while mounted (board reset to empty) and replay the Image 1 -> Image 2 intro sweep
+        const occupiedCount = Object.values(encircleState.board).filter((s) => s && s.length > 0).length;
+        if (hasInitializedPieces && lastSeenPieceSeq > 1 && encircleState.nextPieceSeq <= 1 && occupiedCount === 0 && !prefersReducedMotion) {
+          camGoal.active = false;
+          introAnim.active = true;
+          introAnim.elapsed = 0;
+          introAnim.endTargetX = 0;
+          introAnim.endTargetZ = 0;
+          introAnim.endDistance = INTRO_END.distance;
+          applySphericalCamera(0, 0.15, 0, INTRO_START.distance, INTRO_START.polar, INTRO_START.azimuth);
+        }
+        lastSeenPieceSeq = encircleState.nextPieceSeq;
 
         const isNewAction =
           encircleState.lastAction?.timestamp !== undefined &&
@@ -691,7 +757,7 @@ export const EncircleBoard3D = React.forwardRef<EncircleBoard3DHandle, EncircleB
           ([, s]) => s && s.length > 0
         );
         if (entries.length === 0) {
-          return { cx: 0, cz: 0, dist: 14.5 };
+          return { cx: 0, cz: 0, dist: INTRO_END.distance };
         }
         let minX = Infinity;
         let maxX = -Infinity;
@@ -708,7 +774,7 @@ export const EncircleBoard3D = React.forwardRef<EncircleBoard3DHandle, EncircleB
         return {
           cx: (minX + maxX) * 0.5,
           cz: (minZ + maxZ) * 0.5,
-          dist: THREE.MathUtils.clamp(9.2 + span * 1.15, 11.5, 24.0),
+          dist: THREE.MathUtils.clamp(14.0 + span * 1.05, INTRO_END.distance, 26.5),
         };
       };
 
@@ -733,23 +799,27 @@ export const EncircleBoard3D = React.forwardRef<EncircleBoard3DHandle, EncircleB
           syncBoardState();
         },
         zoomIn: () => {
+          introAnim.active = false;
           if (!camGoal.active) captureCamGoal();
           camGoal.distance = Math.max(controls.minDistance, camGoal.distance * 0.82);
         },
         zoomOut: () => {
+          introAnim.active = false;
           if (!camGoal.active) captureCamGoal();
           camGoal.distance = Math.min(controls.maxDistance, camGoal.distance * 1.22);
         },
         rotateBy: (rad: number) => {
+          introAnim.active = false;
           if (!camGoal.active) captureCamGoal();
           camGoal.azimuth += rad;
         },
         recenter: () => {
+          introAnim.active = false;
           const { cx, cz, dist } = computeBattlefieldCenterAndRadius();
           camGoal.target.set(cx, 0.15, cz);
-          camGoal.distance = dist;
-          camGoal.azimuth = 0;
-          camGoal.polar = 0.78;
+          camGoal.distance = Math.min(dist, 26.5);
+          camGoal.azimuth = INTRO_END.azimuth;
+          camGoal.polar = INTRO_END.polar;
           camGoal.active = true;
         },
       };
@@ -880,8 +950,32 @@ export const EncircleBoard3D = React.forwardRef<EncircleBoard3DHandle, EncircleB
         const dt = Math.min(clock.getDelta(), 0.05);
         const t = clock.getElapsedTime();
 
-        // 1. Smoothly damp scripted camera transitions (zoom/rotate/recenter)
-        if (camGoal.active) {
+        // 1. Cinematic match-start intro sweep (Image 1 -> Image 2) OR smooth HUD camera damping
+        if (introAnim.active) {
+          if (!propsRef.current.introPaused) {
+            introAnim.elapsed += dt;
+          }
+          const rawSweep = (introAnim.elapsed - introAnim.holdDuration) / introAnim.sweepDuration;
+          const clamped = THREE.MathUtils.clamp(rawSweep, 0, 1);
+          const eased = easeInOutCubic(clamped);
+
+          const curTx = THREE.MathUtils.lerp(0, introAnim.endTargetX, eased);
+          const curTz = THREE.MathUtils.lerp(0, introAnim.endTargetZ, eased);
+          const curDist = THREE.MathUtils.lerp(INTRO_START.distance, introAnim.endDistance, eased);
+          const curPolar = THREE.MathUtils.lerp(INTRO_START.polar, INTRO_END.polar, eased);
+          const curAzimuth =
+            INTRO_START.azimuth + shortestAngleDelta(INTRO_START.azimuth, INTRO_END.azimuth) * eased;
+
+          controls.target.set(curTx, 0.15, curTz);
+          _spherical.set(curDist, curPolar, curAzimuth);
+          _offset.setFromSpherical(_spherical);
+          camera.position.copy(controls.target).add(_offset);
+          camera.lookAt(controls.target);
+
+          if (clamped >= 1) {
+            introAnim.active = false;
+          }
+        } else if (camGoal.active) {
           const lambda = 7.5;
           controls.target.x = THREE.MathUtils.damp(controls.target.x, camGoal.target.x, lambda, dt);
           controls.target.y = THREE.MathUtils.damp(controls.target.y, camGoal.target.y, lambda, dt);

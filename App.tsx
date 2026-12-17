@@ -11569,6 +11569,7 @@ useEffect(() => {
                   const encircle = allGames.find(g => g.m === "encircle")!;
                   const pylos = allGames.find(g => g.m === "pylos")!;
                   const baduk = allGames.find(g => g.m === "baduk")!;
+                  const corsa = allGames.find(g => g.m === "corsa")!;
                   const quarto = allGames.find(g => g.m === "quarto")!;
                   const stratego = allGames.find(g => g.m === "stratego")!;
                   const onitama = allGames.find(g => g.m === "onitama")!;
@@ -11579,12 +11580,12 @@ useEffect(() => {
                   const hex = allGames.find(g => g.m === "hex")!;
                   const domineering = allGames.find(g => g.m === "domineering")!;
 
-                  // Encircle accanto a Thera Towers in 2ª fila; Quarto sceso nella griglia principale; Orbito in 2ª pagina
+                  // Thera Towers ed Encircle in 2ª fila; Baduk e Quoridor (corsa) in 3ª fila; Orbito in 2ª pagina
                   const otherGames = [
+                    baduk,
+                    corsa,
                     quarto,
                     pylos,
-                    baduk,
-                    allGames.find(g => g.m === "corsa")!,
                     stratego,
                     onitama,
                     allGames.find(g => g.m === "pente")!,
@@ -13606,6 +13607,7 @@ useEffect(() => {
                   boardStyle={encircleBoardStyle}
                   player1Name={gameState.players[0]?.name || userName || "Player 1"}
                   player2Name={gameState.players[1]?.name || "AI"}
+                  introPaused={isEncircleRulesOpen}
                   onAction={handleEncircleAction}
                 />
               ) : gameMode === "yinsh" && gameState.yinshState ? (

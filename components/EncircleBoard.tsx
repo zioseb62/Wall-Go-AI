@@ -33,6 +33,7 @@ interface EncircleBoardProps {
   boardStyle: "classic" | "neon";
   player1Name: string;
   player2Name: string;
+  introPaused?: boolean;
   onAction: (action: EncircleAction) => void;
 }
 
@@ -331,6 +332,7 @@ export const EncircleBoard: React.FC<EncircleBoardProps> = ({
   boardStyle,
   player1Name,
   player2Name,
+  introPaused = false,
   onAction,
 }) => {
   const unitCopy = ENCIRCLE_UNIT_LABELS[language] || ENCIRCLE_UNIT_LABELS.en;
@@ -1012,6 +1014,7 @@ export const EncircleBoard: React.FC<EncircleBoardProps> = ({
               highlightCoords={highlightCoords}
               validMoveCoords={validMoveCoords}
               craneLiftTargets={craneLiftTargets}
+              introPaused={introPaused}
               onOccupiedHexClick={handleOccupiedHexClick}
               onEmptyDestClick={handleEmptyDestClick}
             />
