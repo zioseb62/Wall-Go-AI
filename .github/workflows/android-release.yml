@@ -1,0 +1,113 @@
+name: Build Android Release (.aab)
+
+on:
+  workflow_dispatch:
+    inputs:
+      also_build_apk:
+        description: "Genera anche il file .apk di test oltre al .aab per Play Console"
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  build-android:
+    name: Compila Android App Bundle (.aab)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+          cache: "gradle"
+
+      - name: Install npm dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Read app version
+        id: meta
+        run: |
+          APP_VER=$(node -p "require('./package.json').version")
+          echo "version=$APP_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Build web app and sync Capacitor Android
+        run: |
+          npm run build
+          npx cap sync android
+
+      - name: Decode Android release keystore (if Secrets configured)
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > android/app/release.keystore
+            echo "ANDROID_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/app/release.keystore" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "tag=SIGNED" >> "$GITHUB_OUTPUT"
+            echo "✅ Release keystore decoded: building SIGNED package for Google Play Console."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "tag=UNSIGNED" >> "$GITHUB_OUTPUT"
+            echo "⚠️ Keystore secrets not set (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD). Building UNSIGNED bundle."
+          fi
+
+      - name: Make gradlew executable
+        run: chmod +x android/gradlew
+
+      - name: Build Android App Bundle (.aab)
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew bundleRelease --no-daemon
+
+      - name: Build Android APK (.apk)
+        if: ${{ inputs.also_build_apk != false }}
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Prepare release output folder
+        run: |
+          mkdir -p release-output
+          VER="${{ steps.meta.outputs.version }}"
+          TAG="${{ steps.signing.outputs.tag }}"
+          AAB_SRC=$(find android/app/build/outputs/bundle/release -name "*.aab" | head -n 1)
+          if [ -n "$AAB_SRC" ]; then
+            cp "$AAB_SRC" "release-output/wall-go-ai-v${VER}-${TAG}.aab"
+          fi
+          if [ "${{ inputs.also_build_apk }}" != "false" ]; then
+            APK_SRC=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+            if [ -n "$APK_SRC" ]; then
+              cp "$APK_SRC" "release-output/wall-go-ai-v${VER}-${TAG}.apk"
+            fi
+          fi
+          ls -lh release-output
+
+      - name: Clean up decoded keystore
+        if: always()
+        run: rm -f android/app/release.keystore
+
+      - name: Upload .aab (and .apk) artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wall-go-ai-v${{ steps.meta.outputs.version }}-${{ steps.signing.outputs.tag }}-android
+          path: release-output/*
+          retention-days: 30
