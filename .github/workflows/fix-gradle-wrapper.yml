@@ -21,6 +21,7 @@ jobs:
           echo "$(cat /tmp/gradle.zip.sha256)  /tmp/gradle.zip" | sha256sum -c -
           unzip -q /tmp/gradle.zip -d /tmp
           mkdir -p /tmp/wrap
+          touch /tmp/wrap/settings.gradle
           cd /tmp/wrap && /tmp/gradle-8.14.3/bin/gradle wrapper --gradle-version 8.14.3 --distribution-type all
           cp /tmp/wrap/gradle/wrapper/gradle-wrapper.jar "$GITHUB_WORKSPACE/android/gradle/wrapper/gradle-wrapper.jar"
           cp /tmp/wrap/gradlew "$GITHUB_WORKSPACE/android/gradlew"
