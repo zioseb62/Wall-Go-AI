@@ -1,0 +1,39 @@
+name: Fix Gradle wrapper (temporary)
+
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Regenerate Gradle wrapper 8.14.3
+        run: |
+          curl -fsSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.14.3-bin.zip
+          curl -fsSL -o /tmp/gradle.zip.sha256 https://services.gradle.org/distributions/gradle-8.14.3-bin.zip.sha256
+          echo "$(cat /tmp/gradle.zip.sha256)  /tmp/gradle.zip" | sha256sum -c -
+          unzip -q /tmp/gradle.zip -d /tmp
+          mkdir -p /tmp/wrap
+          cd /tmp/wrap && /tmp/gradle-8.14.3/bin/gradle wrapper --gradle-version 8.14.3 --distribution-type all
+          cp /tmp/wrap/gradle/wrapper/gradle-wrapper.jar "$GITHUB_WORKSPACE/android/gradle/wrapper/gradle-wrapper.jar"
+          cp /tmp/wrap/gradlew "$GITHUB_WORKSPACE/android/gradlew"
+          cp /tmp/wrap/gradlew.bat "$GITHUB_WORKSPACE/android/gradlew.bat"
+          cd "$GITHUB_WORKSPACE"
+          grep -qxF '*.jar binary' .gitattributes || printf '\n*.jar binary\n' >> .gitattributes
+          chmod +x android/gradlew
+          cd android && ./gradlew --version
+      - name: Commit fixed wrapper
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add android/gradle/wrapper/gradle-wrapper.jar android/gradlew android/gradlew.bat .gitattributes
+          git diff --cached --stat
+          git commit -m "fix(android): regenerate valid Gradle wrapper jar"
+          git push
