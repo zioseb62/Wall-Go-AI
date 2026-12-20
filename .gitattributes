@@ -4,3 +4,5 @@
 *.webp binary
 *.ico binary
 *.pdf binary
+
+*.jar binary
