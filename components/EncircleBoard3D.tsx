@@ -115,12 +115,12 @@ function easeInOutCubic(t: number): number {
 }
 
 // Match-start cinematic camera poses:
-// INTRO_START: Low scenic Age-of-Empires valley & river horizon view (Image 1)
-// INTRO_END:   Crisp tilted tactical play view over the hex clearing (Image 2)
+// INTRO_START: Low scenic Age-of-Empires valley, river, palisade & forest horizon framing
+// INTRO_END:   Approved tilted tactical play view over the hex clearing
 const INTRO_START = {
-  azimuth: -1.16,
-  polar: 1.15,
-  distance: 14.8,
+  azimuth: -0.67,
+  polar: 1.16,
+  distance: 23.7,
 };
 const INTRO_END = {
   azimuth: -0.68,
@@ -251,12 +251,12 @@ export const EncircleBoard3D = React.forwardRef<EncircleBoard3DHandle, EncircleB
       const initialPose = prefersReducedMotion ? INTRO_END : INTRO_START;
       applySphericalCamera(0, 0.15, 0, initialPose.distance, initialPose.polar, initialPose.azimuth);
 
-      // Cinematic match-start intro sweep: Image 1 -> Image 2
+      // Cinematic match-start intro sweep: valley horizon -> tactical battlefield
       const introAnim = {
         active: !prefersReducedMotion,
         elapsed: 0,
-        holdDuration: 0.55,
-        sweepDuration: 2.25,
+        holdDuration: 0.6,
+        sweepDuration: 2.3,
         endTargetX: 0,
         endTargetZ: 0,
         endDistance: INTRO_END.distance,

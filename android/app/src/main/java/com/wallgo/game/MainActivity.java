@@ -4,10 +4,20 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.webkit.WebView;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
 import java.io.File;
 
 public class MainActivity extends BridgeActivity {
+  private int lastInjectedNavBottomDp = -1;
+  private ViewTreeObserver.OnGlobalLayoutListener navInsetLayoutListener;
+
   @Override
   public void onCreate(Bundle savedInstanceState) {
     purgeStaleWebViewServiceWorkersAndCache();
@@ -16,6 +26,79 @@ public class MainActivity extends BridgeActivity {
       if (this.bridge != null && this.bridge.getWebView() != null) {
         this.bridge.getWebView().clearCache(true);
       }
+    } catch (Exception ignored) {
+    }
+    attachNavigationInsetObserver();
+  }
+
+  @Override
+  public void onResume() {
+    super.onResume();
+    syncAndroidNavigationInsets(true);
+  }
+
+  @Override
+  public void onDestroy() {
+    try {
+      View decorView = getWindow() != null ? getWindow().getDecorView() : null;
+      if (decorView != null && navInsetLayoutListener != null) {
+        decorView.getViewTreeObserver().removeOnGlobalLayoutListener(navInsetLayoutListener);
+        navInsetLayoutListener = null;
+      }
+    } catch (Exception ignored) {
+    }
+    super.onDestroy();
+  }
+
+  private void attachNavigationInsetObserver() {
+    try {
+      View decorView = getWindow() != null ? getWindow().getDecorView() : null;
+      if (decorView == null) return;
+      navInsetLayoutListener = () -> syncAndroidNavigationInsets(false);
+      decorView.getViewTreeObserver().addOnGlobalLayoutListener(navInsetLayoutListener);
+      decorView.postDelayed(() -> syncAndroidNavigationInsets(true), 350);
+      decorView.postDelayed(() -> syncAndroidNavigationInsets(true), 1200);
+    } catch (Exception ignored) {
+    }
+  }
+
+  private void syncAndroidNavigationInsets(boolean force) {
+    try {
+      if (this.bridge == null || this.bridge.getWebView() == null) return;
+      View decorView = getWindow() != null ? getWindow().getDecorView() : null;
+      if (decorView == null) return;
+
+      WindowInsetsCompat rootInsets = ViewCompat.getRootWindowInsets(decorView);
+      if (rootInsets == null) return;
+
+      boolean imeVisible = rootInsets.isVisible(WindowInsetsCompat.Type.ime());
+      Insets navInsets = rootInsets.getInsets(WindowInsetsCompat.Type.navigationBars());
+      Insets cutoutInsets = rootInsets.getInsets(WindowInsetsCompat.Type.displayCutout());
+      int systemBottomPx = imeVisible ? 0 : Math.max(navInsets.bottom, cutoutInsets.bottom);
+
+      WebView webView = this.bridge.getWebView();
+      int parentBottomPadPx = 0;
+      if (webView.getParent() instanceof ViewGroup) {
+        parentBottomPadPx = ((ViewGroup) webView.getParent()).getPaddingBottom();
+      }
+
+      int uncoveredPx = Math.max(0, systemBottomPx - parentBottomPadPx);
+      float density = getResources().getDisplayMetrics().density;
+      int bottomDp = density > 0f ? (int) Math.ceil(uncoveredPx / density) : 0;
+
+      if (!force && bottomDp == lastInjectedNavBottomDp) return;
+      lastInjectedNavBottomDp = bottomDp;
+
+      final String js =
+          "try{document.documentElement.style.setProperty('--android-nav-inset-bottom','"
+              + bottomDp
+              + "px');}catch(e){}";
+      webView.post(() -> {
+        try {
+          webView.evaluateJavascript(js, null);
+        } catch (Exception ignored) {
+        }
+      });
     } catch (Exception ignored) {
     }
   }

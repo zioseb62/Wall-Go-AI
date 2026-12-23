@@ -2086,6 +2086,36 @@ useEffect(() => {
     };
   }, []);
 
+  // Detect bottom system/browser navigation bar overlap on Android mobile browsers & WebViews
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncViewportBottomOverlap = () => {
+      try {
+        const vv = window.visualViewport;
+        let overlapPx = 0;
+        if (vv) {
+          const rawGap = Math.round(window.innerHeight - (vv.height + vv.offsetTop));
+          // Ignore large virtual keyboard gaps (>140px); capture bottom navigation bars / gesture toolbars
+          if (rawGap > 0 && rawGap <= 140) {
+            overlapPx = rawGap;
+          }
+        }
+        document.documentElement.style.setProperty("--viewport-bottom-overlap", `${overlapPx}px`);
+      } catch (e) {}
+    };
+    syncViewportBottomOverlap();
+    window.addEventListener("resize", syncViewportBottomOverlap);
+    window.addEventListener("orientationchange", syncViewportBottomOverlap);
+    window.visualViewport?.addEventListener("resize", syncViewportBottomOverlap);
+    window.visualViewport?.addEventListener("scroll", syncViewportBottomOverlap);
+    return () => {
+      window.removeEventListener("resize", syncViewportBottomOverlap);
+      window.removeEventListener("orientationchange", syncViewportBottomOverlap);
+      window.visualViewport?.removeEventListener("resize", syncViewportBottomOverlap);
+      window.visualViewport?.removeEventListener("scroll", syncViewportBottomOverlap);
+    };
+  }, []);
+
   // When a match starts or resumes (gameState.status === 'playing'), automatically attempt fullscreen & collapse browser bars
   useEffect(() => {
     if (gameState.status === "playing") {
@@ -11018,7 +11048,7 @@ useEffect(() => {
   }
 
   const content = (
-    <div className={`flex-1 flex h-full bg-slate-950 text-white ${gameMode === "stratego" && gameState.status === "playing" ? "p-1 sm:p-2" : "p-2 sm:p-2.5 md:p-3 lg:p-4"} pb-[max(1rem,calc(env(safe-area-inset-bottom,0px)+0.5rem))] sm:pb-3 lg:pb-4 overflow-hidden relative gap-2 sm:gap-2.5 md:gap-3 lg:gap-4 justify-between items-stretch`}>
+    <div className={`flex-1 flex h-full bg-slate-950 text-white ${gameMode === "stratego" && gameState.status === "playing" ? "p-1 sm:p-2" : "p-2 sm:p-2.5 md:p-3 lg:p-4"} pb-[max(1rem,calc(var(--effective-bottom-inset,0px)+0.5rem))] sm:pb-3 lg:pb-4 overflow-hidden relative gap-2 sm:gap-2.5 md:gap-3 lg:gap-4 justify-between items-stretch`}>
       {/* PC LEFT PANEL: Trivia & YouTube Links */}
       <div className={`hidden sm:flex ${gameMode === "stratego" && gameState.status === "playing" ? "sm:w-40 md:w-48 lg:w-64 xl:w-80 2xl:w-96" : "sm:w-44 md:w-56 lg:w-72 xl:w-80 2xl:w-96"} shrink-0 h-full flex-col bg-slate-900/80 rounded-3xl lg:rounded-[2.5rem] border border-white/10 p-3 md:p-4 lg:p-5 overflow-hidden shadow-2xl backdrop-blur-xl`}>
         <DesktopTriviaPanel
@@ -11773,7 +11803,7 @@ useEffect(() => {
               </div>
             </>
           ) : (
-            <div className="w-full flex-1 flex flex-col relative animate-in slide-in-from-bottom-8 fade-in duration-300">
+            <div className="w-full flex-1 min-h-0 flex flex-col relative animate-in slide-in-from-bottom-8 fade-in duration-300">
               {/* Detail View Header & Large Icon Container */}
               <div className="flex flex-col w-full mb-1 sm:mb-2 px-1 shrink-0">
                 {/* Top Controls */}
@@ -12216,7 +12246,7 @@ useEffect(() => {
                 </button>
               </div>
 
-              <div className="w-full flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-2.5 sm:space-y-3 bg-slate-900/50 p-3 sm:p-4 rounded-2xl sm:rounded-[1.5rem] border border-white/10 shadow-lg">
+              <div className="w-full flex-initial min-h-0 overflow-y-auto no-scrollbar space-y-2.5 sm:space-y-3 bg-slate-900/50 p-3 sm:p-4 rounded-2xl sm:rounded-[1.5rem] border border-white/10 shadow-lg">
                 {gameMode === "stratego" ? (
                   <>
                     {/* 1. Difficoltà */}
@@ -12573,7 +12603,7 @@ useEffect(() => {
                 </div>
               )}
 
-              <div className="w-full shrink-0 px-2 pt-2 pb-[max(1.75rem,calc(env(safe-area-inset-bottom,0px)+1.25rem))]">
+              <div className="w-full shrink-0 px-2 pt-3 pb-[max(2.5rem,calc(var(--effective-bottom-inset,0px)+1.75rem))]">
                 {gameMode === "stratego" && typeof window !== "undefined" && localStorage.getItem("wallgo_saved_game_stratego") && (
                   <button
                     onClick={() => loadSavedGame("stratego")}
