@@ -641,6 +641,7 @@ export const OnlinePlayerSearchModal: React.FC<OnlinePlayerSearchModalProps> = (
   const inviteListenerUnsub = useRef<(() => void) | null>(null);
   const roomListenerUnsub = useRef<(() => void) | null>(null);
   const countdownIntervalRef = useRef<any>(null);
+  const simulatedInviteTimersRef = useRef<number[]>([]);
 
   useEffect(() => {
     setMounted(true);
@@ -648,6 +649,8 @@ export const OnlinePlayerSearchModal: React.FC<OnlinePlayerSearchModalProps> = (
       if (inviteListenerUnsub.current) inviteListenerUnsub.current();
       if (roomListenerUnsub.current) roomListenerUnsub.current();
       if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
+      simulatedInviteTimersRef.current.forEach((id) => window.clearTimeout(id));
+      simulatedInviteTimersRef.current = [];
     };
   }, []);
 
@@ -674,26 +677,32 @@ export const OnlinePlayerSearchModal: React.FC<OnlinePlayerSearchModalProps> = (
     }
   };
 
-  // Deterministically generate 1 or 2 fake players per 30-minute time slot
-  const getSimulatedPlayers = (): ActivePlayer[] => {
+  // Deterministically generate at least `minCount` distinct fake players per 30-minute time slot
+  const getSimulatedPlayers = (minCount = 2, excludeNames?: Set<string>): ActivePlayer[] => {
     const THIRTY_MIN_MS = 30 * 60 * 1000;
     const now = Date.now();
     const timeSlot = Math.floor(now / THIRTY_MIN_MS);
-    const count = (timeSlot % 2 === 0) ? 2 : 1;
+    const targetCount = Math.max(0, minCount);
     const result: ActivePlayer[] = [];
+    const usedNames = new Set<string>(excludeNames ? Array.from(excludeNames) : []);
 
-    for (let i = 0; i < count; i++) {
-      const candidateIndex = (timeSlot * 2 + i) % AI_PLAYER_CANDIDATES.length;
+    for (let offset = 0; offset < AI_PLAYER_CANDIDATES.length && result.length < targetCount; offset++) {
+      const candidateIndex = (timeSlot * 2 + offset) % AI_PLAYER_CANDIDATES.length;
       const candidate = AI_PLAYER_CANDIDATES[candidateIndex];
+      const normName = candidate.name.trim().toLowerCase();
+      if (usedNames.has(normName)) continue;
+      usedNames.add(normName);
+
+      const slotIndex = result.length;
       const slotStartTime = timeSlot * THIRTY_MIN_MS;
       const slotElapsedMinutes = Math.min(29, Math.floor((now - slotStartTime) / 60000));
-      const simulatedMinutesAgo = (i * 2 + slotElapsedMinutes % 5);
+      const simulatedMinutesAgo = Math.min(4, slotIndex * 2 + (slotElapsedMinutes % 3));
 
       // Il punteggio non deve mai superare i 150 punti
-      const calculatedScore = Math.min(150, Math.max(15, candidate.score + (timeSlot % 5) * 2));
+      const calculatedScore = Math.min(150, Math.max(15, candidate.score + ((timeSlot + slotIndex) % 5) * 2));
 
       result.push({
-        id: `ai_simulated_${timeSlot}_${i}`,
+        id: `ai_simulated_${timeSlot}_${candidateIndex}`,
         userName: candidate.name,
         userLocation: candidate.location,
         lastActive: new Date(now - simulatedMinutesAgo * 60000).toISOString(),
@@ -701,7 +710,7 @@ export const OnlinePlayerSearchModal: React.FC<OnlinePlayerSearchModalProps> = (
         model: candidate.platform,
         totalScore: calculatedScore,
         minutesAgo: simulatedMinutesAgo,
-        isOnlineNow: simulatedMinutesAgo <= 4,
+        isOnlineNow: true,
         isFakeAI: true,
       });
     }
@@ -709,15 +718,36 @@ export const OnlinePlayerSearchModal: React.FC<OnlinePlayerSearchModalProps> = (
     return result;
   };
 
-  // Fetch active players
+  // Fetch active players (deduplicated by email/username, always ensuring at least 2 players in list)
   const fetchActivePlayers = async () => {
-    if (!db) return;
+    const normCurrentName = currentUserName?.trim().toLowerCase() || "";
+    const MIN_PLAYERS = 2;
+    if (!db) {
+      const excludeNames = new Set<string>(normCurrentName ? [normCurrentName] : []);
+      setPlayers(getSimulatedPlayers(MIN_PLAYERS, excludeNames));
+      return;
+    }
     setLoading(true);
     try {
       await touchPresence();
       const snap = await getDocs(collection(db, "devices"));
       const now = Date.now();
-      const activeList: ActivePlayer[] = [];
+      const normCurrentEmail = currentUserEmail?.trim().toLowerCase() || "";
+
+      const genericNames = new Set([
+        "",
+        "player",
+        "giocatore",
+        "jugador",
+        "spieler",
+        "joueur",
+        "guest",
+        (t.player || "").trim().toLowerCase(),
+      ]);
+
+      type DedupEntry = ActivePlayer & { lastActiveMs: number };
+      const dedupMap = new Map<string, DedupEntry>();
+      const aliasToKey = new Map<string, string>();
 
       snap.forEach((docSnap) => {
         if (docSnap.id === currentDeviceId) return; // don't list ourselves by deviceId
@@ -726,6 +756,7 @@ export const OnlinePlayerSearchModal: React.FC<OnlinePlayerSearchModalProps> = (
         if (!lastActiveStr) return;
 
         const lastActiveTime = new Date(lastActiveStr).getTime();
+        if (!Number.isFinite(lastActiveTime)) return;
         const diffMs = now - lastActiveTime;
         const diffMinutes = Math.floor(diffMs / 60000);
 
@@ -734,57 +765,91 @@ export const OnlinePlayerSearchModal: React.FC<OnlinePlayerSearchModalProps> = (
           const pName = data.userName?.trim() || t.player;
           const pLoc = data.userLocation?.trim() || "";
           const pEmail = data.userEmail?.trim() || "";
+          const normPlayerName = pName.toLowerCase();
+          const normPlayerEmail = pEmail.toLowerCase();
 
           // Se l'utente è loggato con lo stesso nome utente (es. su PC e cellulare)
           // non deve proporre se stessi tra i giocatori online disponibili
-          const normCurrentName = currentUserName?.trim().toLowerCase();
-          const normPlayerName = pName.toLowerCase();
-          if (normCurrentName && normCurrentName !== "" && normPlayerName === normCurrentName) {
+          if (normCurrentName && !genericNames.has(normCurrentName) && normPlayerName === normCurrentName) {
             return;
           }
 
           // Filtra anche in caso di stessa email registrata
-          if (
-            currentUserEmail &&
-            currentUserEmail.trim() !== "" &&
-            pEmail &&
-            pEmail.toLowerCase() === currentUserEmail.trim().toLowerCase()
-          ) {
+          if (normCurrentEmail && normPlayerEmail && normPlayerEmail === normCurrentEmail) {
             return;
           }
-          
-          activeList.push({
+
+          const hasRealName = !genericNames.has(normPlayerName) && !normPlayerName.startsWith("guest");
+          const emailAlias = normPlayerEmail ? `email:${normPlayerEmail}` : "";
+          const nameAlias = hasRealName ? `name:${normPlayerName}` : "";
+
+          // Resolve canonical key so multiple tabs/devices of the same player collapse into 1 entry
+          let canonicalKey =
+            (emailAlias && aliasToKey.get(emailAlias)) ||
+            (nameAlias && aliasToKey.get(nameAlias)) ||
+            emailAlias ||
+            nameAlias ||
+            `doc:${docSnap.id}`;
+
+          if (emailAlias) aliasToKey.set(emailAlias, canonicalKey);
+          if (nameAlias) aliasToKey.set(nameAlias, canonicalKey);
+
+          const candidateScore = Number(data.totalScoreOverall || data.totalScore || 0) || 0;
+          const candidate: DedupEntry = {
             id: docSnap.id,
             userName: pName,
             userLocation: pLoc,
             lastActive: lastActiveStr,
+            lastActiveMs: lastActiveTime,
             model: data.model || data.platform || "",
             platform: data.platform || "",
-            totalScore: data.totalScoreOverall || data.totalScore || 0,
+            totalScore: candidateScore,
             minutesAgo: Math.max(0, diffMinutes),
             isOnlineNow: diffMinutes <= 6,
-          });
+          };
+
+          const existing = dedupMap.get(canonicalKey);
+          if (!existing) {
+            dedupMap.set(canonicalKey, candidate);
+          } else {
+            // Always target the most recently active session so invites reach the open tab/device
+            const isNewer = candidate.lastActiveMs > existing.lastActiveMs;
+            const freshest = isNewer ? candidate : existing;
+            const older = isNewer ? existing : candidate;
+            dedupMap.set(canonicalKey, {
+              ...freshest,
+              userLocation: freshest.userLocation || older.userLocation,
+              totalScore: Math.max(existing.totalScore || 0, candidate.totalScore || 0),
+            });
+          }
         }
       });
 
-      // Se non ci sono altri giocatori online attivi, crea in automatico 1 o 2 finti giocatori dell'AI
-      // che restano visibili per un massimo di 30 minuti e poi vengono sostituiti
-      if (activeList.length === 0) {
-        const simulated = getSimulatedPlayers();
-        activeList.push(...simulated);
-      }
+      const realPlayers: DedupEntry[] = Array.from(dedupMap.values());
 
-      // Sort: players online now first, then by lowest minutesAgo
-      activeList.sort((a, b) => {
+      // Sort real players first: online now first, then by exact freshest activity timestamp
+      realPlayers.sort((a, b) => {
         if (a.isOnlineNow && !b.isOnlineNow) return -1;
         if (!a.isOnlineNow && b.isOnlineNow) return 1;
-        return a.minutesAgo - b.minutesAgo;
+        return b.lastActiveMs - a.lastActiveMs;
       });
 
-      // Show only the first 10 players found
-      setPlayers(activeList.slice(0, 10));
+      const topRealPlayers: ActivePlayer[] = realPlayers
+        .slice(0, 10)
+        .map(({ lastActiveMs: _ms, ...player }) => player);
+
+      // Inserisci sempre 2 giocatori finti alla fine dei giocatori veri
+      const excludeNames = new Set<string>(
+        topRealPlayers.map((p) => p.userName.trim().toLowerCase())
+      );
+      if (normCurrentName) excludeNames.add(normCurrentName);
+      const simulatedPlayers = getSimulatedPlayers(MIN_PLAYERS, excludeNames);
+
+      setPlayers([...topRealPlayers, ...simulatedPlayers]);
     } catch (e) {
       console.error("Error fetching active players:", e);
+      const excludeNames = new Set<string>(normCurrentName ? [normCurrentName] : []);
+      setPlayers((prev) => (prev.length >= MIN_PLAYERS ? prev : getSimulatedPlayers(MIN_PLAYERS, excludeNames)));
     } finally {
       setLoading(false);
     }
@@ -824,6 +889,8 @@ export const OnlinePlayerSearchModal: React.FC<OnlinePlayerSearchModalProps> = (
       clearInterval(countdownIntervalRef.current);
       countdownIntervalRef.current = null;
     }
+    simulatedInviteTimersRef.current.forEach((id) => window.clearTimeout(id));
+    simulatedInviteTimersRef.current = [];
     setInvitingPlayerId(null);
     setCurrentInviteId(null);
     setInviteStatus("idle");
@@ -832,7 +899,8 @@ export const OnlinePlayerSearchModal: React.FC<OnlinePlayerSearchModalProps> = (
 
   // Send an invitation to another player
   const handleSendInvite = async (player: ActivePlayer) => {
-    if (!db || !currentDeviceId) return;
+    const isSimulatedPlayer = Boolean(player.isFakeAI || player.id.startsWith("ai_simulated_"));
+    if (!currentDeviceId || (!db && !isSimulatedPlayer)) return;
     cleanupInvite();
 
     setInvitingPlayerId(player.id);
@@ -844,9 +912,9 @@ export const OnlinePlayerSearchModal: React.FC<OnlinePlayerSearchModalProps> = (
     const roomId = `room_${inviteId}`;
     setCurrentInviteId(inviteId);
 
-    // If this is a simulated AI player created when no real players are online,
-    // simulate a realistic quick acceptance after 1.5 - 2.5 seconds and initialize the match!
-    if (player.isFakeAI || player.id.startsWith("ai_simulated_")) {
+    // If this is a simulated AI player created when fewer than 2 real players are online,
+    // simulate a realistic quick acceptance after ~2 seconds and initialize the match!
+    if (isSimulatedPlayer) {
       const selectedTheme = targetGameMode === "abalone" 
         ? effectiveAbaloneTheme 
         : targetGameMode === "baduk" 
@@ -858,7 +926,7 @@ export const OnlinePlayerSearchModal: React.FC<OnlinePlayerSearchModalProps> = (
         setInviteCountdown((prev) => (prev > 0 ? prev - 1 : 0));
       }, 1000);
 
-      setTimeout(async () => {
+      const acceptTimer = window.setTimeout(async () => {
         if (countdownIntervalRef.current) {
           clearInterval(countdownIntervalRef.current);
           countdownIntervalRef.current = null;
@@ -867,24 +935,26 @@ export const OnlinePlayerSearchModal: React.FC<OnlinePlayerSearchModalProps> = (
         setStatusMessage(t.inviteAccepted);
 
         // Pre-populate an online_rooms document so the online room logic works smoothly if needed
-        try {
-          await setDoc(doc(db, "online_rooms", roomId), {
-            roomId: roomId,
-            gameMode: targetGameMode,
-            boardTheme: selectedTheme || null,
-            hostDeviceId: currentDeviceId,
-            hostName: currentUserName || "Player",
-            hostLocation: currentUserLocation || "",
-            guestDeviceId: player.id,
-            guestName: player.userName,
-            guestLocation: player.userLocation,
-            isGuestAI: true,
-            status: "playing",
-            createdAt: new Date().toISOString(),
-            lastActivity: new Date().toISOString(),
-          }, { merge: true });
-        } catch (e) {
-          // Non-blocking
+        if (db) {
+          try {
+            await setDoc(doc(db, "online_rooms", roomId), {
+              roomId: roomId,
+              gameMode: targetGameMode,
+              boardTheme: selectedTheme || null,
+              hostDeviceId: currentDeviceId,
+              hostName: currentUserName || "Player",
+              hostLocation: currentUserLocation || "",
+              guestDeviceId: player.id,
+              guestName: player.userName,
+              guestLocation: player.userLocation,
+              isGuestAI: true,
+              status: "playing",
+              createdAt: new Date().toISOString(),
+              lastActivity: new Date().toISOString(),
+            }, { merge: true });
+          } catch (e) {
+            // Non-blocking
+          }
         }
 
         // Inserisci temporaneamente il giocatore finto nella classifica per 24 ore
@@ -895,7 +965,7 @@ export const OnlinePlayerSearchModal: React.FC<OnlinePlayerSearchModalProps> = (
           gameMode: targetGameMode,
         }).catch(() => {});
 
-        setTimeout(() => {
+        const startTimer = window.setTimeout(() => {
           onStartOnlineMatch({
             roomId: roomId,
             gameMode: targetGameMode,
@@ -910,7 +980,9 @@ export const OnlinePlayerSearchModal: React.FC<OnlinePlayerSearchModalProps> = (
           });
           onClose();
         }, 800);
+        simulatedInviteTimersRef.current.push(startTimer);
       }, 2000);
+      simulatedInviteTimersRef.current.push(acceptTimer);
       return;
     }
 
@@ -1102,10 +1174,9 @@ export const OnlinePlayerSearchModal: React.FC<OnlinePlayerSearchModalProps> = (
 
   const filteredPlayers = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
-    const list = !q
+    return !q
       ? players
       : players.filter((p) => p.userName.toLowerCase().includes(q) || p.userLocation.toLowerCase().includes(q));
-    return list.slice(0, 10);
   }, [players, searchQuery]);
 
   if (!isOpen || !mounted) return null;

@@ -66,6 +66,7 @@ interface PieceProps {
   moveAngleBoardDeg?: number;
   isRolling3D?: boolean;
   wallGoVersion?: WallGoVersion;
+  curlingMode?: boolean;
 }
 
 const Piece: React.FC<PieceProps> = ({ 
@@ -73,7 +74,7 @@ const Piece: React.FC<PieceProps> = ({
   onSelectPiece, onMove, turnPhase, hasPossibleMoves, isHex, getPosStyle, pieceWidthPerc, boardRatio, canStay,
   gameMode, onPointerEnterPiece, onPointerDownPiece, onSelectOpponentPiece, isWinningPiece, isThreatPiece, isShobuActiveValid, onRevertMove, badukStoneColor = "classic", startingPlayerIndex = 0,
   isDeadBadukStone, onToggleDeadStone, isOpponentLastMove, isWallGo3D = false, boardTiltX = 0, boardRotateZ = 0, wasBoardDraggedRef,
-  animatedPosStyle, rollAngleDeg = 0, moveAngleBoardDeg = 0, isRolling3D = false, wallGoVersion
+  animatedPosStyle, rollAngleDeg = 0, moveAngleBoardDeg = 0, isRolling3D = false, wallGoVersion, curlingMode = false
 }) => {
   const prevPosRef = useRef<Point>(pos);
   const [isMoving, setIsMoving] = useState(false);
@@ -161,47 +162,196 @@ const Piece: React.FC<PieceProps> = ({
       `}
       style={{
         ...(animatedPosStyle || getPosStyle(pos)),
-        width: `${effectiveWidthPerc}%`,
-        height: `${effectiveWidthPerc * boardRatio}%`, 
+        width: `${curlingMode ? effectiveWidthPerc * 1.04 : effectiveWidthPerc}%`,
+        height: `${(curlingMode ? effectiveWidthPerc * 1.04 : effectiveWidthPerc) * boardRatio}%`, 
         borderRadius: pieceRadius,
         transform: isV2Tower3D
           ? `translate(-50%, -50%) translateZ(${towerBaseZPx}px) scale(${isSelected ? 1.07 : 1})`
           : isWallGo3D
-            ? `translate(-50%, -50%) translateZ(9px) rotateZ(${-boardRotateZ}deg) translateY(-${sphereLiftPct.toFixed(1)}%) scale(${pieceScale.toFixed(3)}, ${(pieceScale * invCosTilt).toFixed(3)})`
+            ? curlingMode
+              ? `translate(-50%, -50%) translateZ(7px) rotateZ(${-boardRotateZ}deg) translateY(-${(sphereLiftPct * 0.55).toFixed(1)}%) scale(${pieceScale.toFixed(3)}, ${(pieceScale * Math.min(1.12, invCosTilt)).toFixed(3)})`
+              : `translate(-50%, -50%) translateZ(9px) rotateZ(${-boardRotateZ}deg) translateY(-${sphereLiftPct.toFixed(1)}%) scale(${pieceScale.toFixed(3)}, ${(pieceScale * invCosTilt).toFixed(3)})`
             : undefined,
         transformStyle: isV2Tower3D ? 'preserve-3d' : undefined,
-        backgroundImage: isV2Tower3D
+        backgroundImage: curlingMode
           ? undefined
-          : isV2Tower2D
-            ? isV2Square
-              ? `linear-gradient(135deg, color-mix(in srgb, ${derivedColor} 58%, #ffffff) 0%, ${derivedColor} 45%, color-mix(in srgb, ${derivedColor} 58%, #000000) 100%)`
-              : `linear-gradient(135deg, color-mix(in srgb, ${derivedColor} 52%, #ffffff) 0%, ${derivedColor} 48%, color-mix(in srgb, ${derivedColor} 56%, #000000) 100%)`
-            : isWallGo3D
-              ? `radial-gradient(circle at 30% 36%, ${derivedColor} 0%, ${derivedColor} 42%, color-mix(in srgb, ${derivedColor} 58%, #000000) 74%, color-mix(in srgb, ${derivedColor} 24%, #000000) 93%, color-mix(in srgb, ${derivedColor} 36%, #000000) 100%)`
-              : `radial-gradient(circle at 35% 35%, rgba(255,255,255,0.9) 0%, rgba(255,255,255,0.2) 20%, transparent 50%), radial-gradient(circle at 50% 50%, ${derivedColor} 0%, ${derivedColor} 70%, rgba(0,0,0,0.4) 100%)`,
-        backgroundColor: isV2Tower3D ? `color-mix(in srgb, ${derivedColor} 34%, #050811)` : derivedColor,
-        boxShadow: isV2Tower3D
+          : isV2Tower3D
+            ? undefined
+            : isV2Tower2D
+              ? isV2Square
+                ? `linear-gradient(135deg, color-mix(in srgb, ${derivedColor} 58%, #ffffff) 0%, ${derivedColor} 45%, color-mix(in srgb, ${derivedColor} 58%, #000000) 100%)`
+                : `linear-gradient(135deg, color-mix(in srgb, ${derivedColor} 52%, #ffffff) 0%, ${derivedColor} 48%, color-mix(in srgb, ${derivedColor} 56%, #000000) 100%)`
+              : isWallGo3D
+                ? `radial-gradient(circle at 30% 36%, ${derivedColor} 0%, ${derivedColor} 42%, color-mix(in srgb, ${derivedColor} 58%, #000000) 74%, color-mix(in srgb, ${derivedColor} 24%, #000000) 93%, color-mix(in srgb, ${derivedColor} 36%, #000000) 100%)`
+                : `radial-gradient(circle at 35% 35%, rgba(255,255,255,0.9) 0%, rgba(255,255,255,0.2) 20%, transparent 50%), radial-gradient(circle at 50% 50%, ${derivedColor} 0%, ${derivedColor} 70%, rgba(0,0,0,0.4) 100%)`,
+        backgroundColor: curlingMode
+          ? 'transparent'
+          : isV2Tower3D
+            ? `color-mix(in srgb, ${derivedColor} 34%, #050811)`
+            : derivedColor,
+        boxShadow: curlingMode
           ? isSelected
-            ? `0 0 20px ${derivedColor}, 0 0 8px rgba(255,255,255,0.85)`
-            : `0 0 8px ${derivedColor}55`
-          : isWinningPiece
-            ? `0 0 50px ${derivedColor}, 0 0 20px yellow, inset -2px -2px 8px rgba(0,0,0,0.5)`
-            : isThreatPiece
-              ? `0 0 40px ${derivedColor}, 0 0 15px orange, inset -2px -2px 8px rgba(0,0,0,0.5)`
-              : isSelected
-                ? `0 0 35px ${derivedColor}, 0 0 15px white, inset -4px -4px 10px rgba(0,0,0,0.55)`
-                : isV2Tower2D
-                  ? `5px 7px 11px rgba(0,0,0,0.70), 0 0 8px ${derivedColor}38, inset 2px 2px 4px rgba(255,255,255,0.42), inset -3px -3px 6px rgba(0,0,0,0.55)`
-                  : isWallGo3D
-                    ? `inset -5px -4px 10px rgba(0,0,0,0.55), inset 2px 2px 5px rgba(255,255,255,0.22)`
-                    : `0 10px 20px rgba(0,0,0,0.5), 0 0 12px ${derivedColor}44, inset -2px -2px 6px rgba(0,0,0,0.4)`,
-        border: isV2Tower3D || isV2Tower2D
+            ? `0 0 22px ${derivedColor}, 0 0 10px rgba(255,255,255,0.95)`
+            : undefined
+          : isV2Tower3D
+            ? isSelected
+              ? `0 0 20px ${derivedColor}, 0 0 8px rgba(255,255,255,0.85)`
+              : `0 0 8px ${derivedColor}55`
+            : isWinningPiece
+              ? `0 0 50px ${derivedColor}, 0 0 20px yellow, inset -2px -2px 8px rgba(0,0,0,0.5)`
+              : isThreatPiece
+                ? `0 0 40px ${derivedColor}, 0 0 15px orange, inset -2px -2px 8px rgba(0,0,0,0.5)`
+                : isSelected
+                  ? `0 0 35px ${derivedColor}, 0 0 15px white, inset -4px -4px 10px rgba(0,0,0,0.55)`
+                  : isV2Tower2D
+                    ? `5px 7px 11px rgba(0,0,0,0.70), 0 0 8px ${derivedColor}38, inset 2px 2px 4px rgba(255,255,255,0.42), inset -3px -3px 6px rgba(0,0,0,0.55)`
+                    : isWallGo3D
+                      ? `inset -5px -4px 10px rgba(0,0,0,0.55), inset 2px 2px 5px rgba(255,255,255,0.22)`
+                      : `0 10px 20px rgba(0,0,0,0.5), 0 0 12px ${derivedColor}44, inset -2px -2px 6px rgba(0,0,0,0.4)`,
+        border: curlingMode || isV2Tower3D || isV2Tower2D
           ? 'none'
           : turnPhase === 'setup' && !isWallGo3D
             ? '2px solid white'
             : 'none'
       }}
     >
+      {/* Curling Stone Presentation (granite body, polished striking band, red/yellow top collar & handle) */}
+      {curlingMode && (() => {
+        const isRedTeam = player.id === 1;
+        const capLight = isRedTeam ? '#f87171' : '#fde047';
+        const capMain = isRedTeam ? '#dc2626' : '#eab308';
+        const capDark = isRedTeam ? '#7f1d1d' : '#a16207';
+        const handleHighlight = isRedTeam ? '#fca5a5' : '#fef08a';
+        const handleStroke = isRedTeam ? '#450a0a' : '#713f12';
+        const uid = `cs-${player.id}-${idx}`;
+        const handleRot = isRedTeam ? -18 : 162;
+
+        return (
+          <svg
+            viewBox="0 0 100 100"
+            className="absolute inset-0 w-full h-full pointer-events-none z-[4] overflow-visible"
+            style={{
+              filter: isWallGo3D
+                ? 'drop-shadow(0 5px 4px rgba(2, 12, 27, 0.65))'
+                : 'drop-shadow(0 3px 3px rgba(2, 12, 27, 0.55))',
+            }}
+          >
+            <defs>
+              <radialGradient id={`${uid}-granite`} cx="36%" cy="30%" r="72%">
+                <stop offset="0%" stopColor="#64748b" />
+                <stop offset="52%" stopColor="#334155" />
+                <stop offset="86%" stopColor="#1e293b" />
+                <stop offset="100%" stopColor="#0f172a" />
+              </radialGradient>
+              <linearGradient id={`${uid}-band`} x1="15%" y1="0%" x2="85%" y2="100%">
+                <stop offset="0%" stopColor="#f1f5f9" />
+                <stop offset="38%" stopColor="#cbd5e1" />
+                <stop offset="72%" stopColor="#64748b" />
+                <stop offset="100%" stopColor="#334155" />
+              </linearGradient>
+              <radialGradient id={`${uid}-cap`} cx="34%" cy="30%" r="70%">
+                <stop offset="0%" stopColor={capLight} />
+                <stop offset="52%" stopColor={capMain} />
+                <stop offset="100%" stopColor={capDark} />
+              </radialGradient>
+            </defs>
+
+            {/* Subtle 3D granite base thickness when board is tilted in 3D */}
+            {isWallGo3D && (
+              <ellipse
+                cx="50"
+                cy="55.5"
+                rx="46.5"
+                ry="43.5"
+                fill="#0f172a"
+                stroke="#334155"
+                strokeWidth="1.5"
+              />
+            )}
+
+            {/* Outer granite body + crisp rim for contrast on both white and deep-blue ice */}
+            <circle
+              cx="50"
+              cy={isWallGo3D ? 48 : 50}
+              r="46.5"
+              fill={`url(#${uid}-granite)`}
+              stroke="#e2e8f0"
+              strokeWidth="2.4"
+            />
+
+            {/* Polished metallic striking band */}
+            <circle
+              cx="50"
+              cy={isWallGo3D ? 47.5 : 50}
+              r="41"
+              fill="none"
+              stroke={`url(#${uid}-band)`}
+              strokeWidth="5.2"
+            />
+
+            {/* Inner dark granite bevel */}
+            <circle
+              cx="50"
+              cy={isWallGo3D ? 47 : 50}
+              r="36"
+              fill="#1e293b"
+              stroke="#0f172a"
+              strokeWidth="1.5"
+            />
+
+            {/* Vivid team-colored top cap (Red vs Yellow) */}
+            <circle
+              cx="50"
+              cy={isWallGo3D ? 46.5 : 50}
+              r="32.5"
+              fill={`url(#${uid}-cap)`}
+              stroke={handleStroke}
+              strokeWidth="1.8"
+            />
+
+            {/* Specular ice-arena sheen across the top dome */}
+            <ellipse
+              cx="41"
+              cy={isWallGo3D ? 36 : 39}
+              rx="14"
+              ry="8"
+              transform={`rotate(-24 41 ${isWallGo3D ? 36 : 39})`}
+              fill="rgba(255,255,255,0.28)"
+            />
+
+            {/* Ergonomic curling handle mounted on top */}
+            <g transform={`translate(50 ${isWallGo3D ? 46 : 50}) rotate(${handleRot})`}>
+              {/* Soft cast shadow of the handle onto the dome */}
+              <path
+                d="M -6 3 L 22 3 C 27 3 27 11 21 11 L -2 11 Z"
+                fill="rgba(0,0,0,0.34)"
+              />
+              {/* Metallic center bolt collar */}
+              <circle cx="-1" cy="0" r="10.5" fill="#e2e8f0" stroke="#0f172a" strokeWidth="2" />
+              <circle cx="-1" cy="0" r="5" fill="#475569" />
+              {/* Gooseneck curling handle bar */}
+              <path
+                d="M -5 -4.8 L 22 -4.8 C 28 -4.8 28 4.8 22 4.8 L -5 4.8 C -9.5 4.8 -9.5 -4.8 -5 -4.8 Z"
+                fill={capMain}
+                stroke={handleStroke}
+                strokeWidth="2.4"
+              />
+              {/* Top glossy ridge on handle */}
+              <line
+                x1="-2"
+                y1="-1.6"
+                x2="20"
+                y2="-1.6"
+                stroke={handleHighlight}
+                strokeWidth="2.2"
+                strokeLinecap="round"
+              />
+              {/* Handle grip tip */}
+              <circle cx="21.5" cy="0" r="2.2" fill={handleHighlight} opacity="0.85" />
+            </g>
+          </svg>
+        );
+      })()}
       {/* Wall Go II 3D Extruded Vertical Tower (Square Prism or Cylindrical Pillar) */}
       {isV2Tower3D && towerHeightPx > 0 && (
         <>
@@ -267,7 +417,7 @@ const Piece: React.FC<PieceProps> = ({
       )}
 
       {/* 3D Revolving Spherical Surface Bands + Fixed Specular Highlight for Realistic Rolling (Non-V2 3D spheres) */}
-      {isWallGo3D && !isV2Piece && (
+      {isWallGo3D && !isV2Piece && !curlingMode && (
         <>
           <svg
             viewBox="-50 -50 100 100"
@@ -341,7 +491,7 @@ const Piece: React.FC<PieceProps> = ({
           onClick={handlePieceClick}
         />
       </svg>
-      {!isWallGo3D && !isV2Piece && (
+      {!isWallGo3D && !isV2Piece && !curlingMode && (
         <div className="absolute top-[12%] left-[12%] w-[25%] h-[25%] bg-white/30 rounded-full blur-[1px] pointer-events-none" />
       )}
       {isShobuActiveValid && !isSelected && (
@@ -414,6 +564,7 @@ interface BoardProps {
   penteLastOpponentMove?: Point | null;
   wallGoVersion?: WallGoVersion;
   onWallGoV2BreakMove?: (dest: Point, wallToBreak: { r1: number; c1: number; r2: number; c2: number }) => void;
+  curlingMode?: boolean;
 }
 
 const Board: React.FC<BoardProps> = ({ 
@@ -421,7 +572,7 @@ const Board: React.FC<BoardProps> = ({
   isAIThinking, onPlacePiece, onSelectPiece, onSelectOpponentPiece, onShiftOpponentPiece, selectedPieceIndex, territoryMap, 
   isWallBreakingMode, onBreakWall, winner, theme, status,
   orbitoPhase, orbitoActionState, className, style, corsaAction, fugaWallPreview, onPreviewFugaWall, gameMode, aiTrace, abaloneSelectedIndices, pushedMarbles, penteDyingPieces, winningLine, shobuState, onInvalidShobuClick, badukStoneColor = 'classic', startingPlayerIndex = 0,
-  badukDeadStones = [], onToggleBadukDeadStone, isUserTurn, penteLastOpponentMove, wallGoVersion = 'v1', onWallGoV2BreakMove
+  badukDeadStones = [], onToggleBadukDeadStone, isUserTurn, penteLastOpponentMove, wallGoVersion = 'v1', onWallGoV2BreakMove, curlingMode = false
 }) => {
   const [isDraggingFugaWall, setIsDraggingFugaWall] = useState(false);
   const [isDraggingAbalone, setIsDraggingAbalone] = useState(false);
@@ -1071,7 +1222,11 @@ const Board: React.FC<BoardProps> = ({
     return 'rgba(255,255,255,0.08)';
   };
 
-  const boardBgClass = theme.startsWith('baduk') ? 'bg-[#5f6368] border border-[#3c4043]' : 'bg-slate-800/60';
+  const boardBgClass = curlingMode
+    ? 'bg-[#071829]/85'
+    : theme.startsWith('baduk')
+      ? 'bg-[#5f6368] border border-[#3c4043]'
+      : 'bg-slate-800/60';
 
   // Dimensioni celle per griglia
   let hexWidthPerc: number, hexHeightPerc: number, pieceWidthPerc: number, wallHeightPerc: number;
@@ -1329,11 +1484,29 @@ const Board: React.FC<BoardProps> = ({
           setWallGoRotateZ(0);
         }}
         onPointerDown={(e) => e.stopPropagation()}
-        className="absolute top-2 right-2 z-[260] px-3 py-1.5 rounded-xl bg-slate-900/95 hover:bg-slate-800 border border-amber-400/70 text-amber-300 font-black text-xs uppercase tracking-wider shadow-[0_0_20px_rgba(0,0,0,0.85)] flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
-        title="Torna alla vista 2D"
+        className={`absolute top-2 right-2 z-[260] px-3 py-1.5 rounded-xl bg-slate-900/95 hover:bg-slate-800 border font-black text-xs uppercase tracking-wider shadow-[0_0_20px_rgba(0,0,0,0.85)] flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer ${
+          curlingMode ? 'border-sky-300/70 text-sky-200' : 'border-amber-400/70 text-amber-300'
+        }`}
+        title={curlingMode ? 'Switch to 2D view' : 'Torna alla vista 2D'}
       >
         <span>🔄</span>
         <span>2D</span>
+      </button>
+    )}
+    {curlingMode && isWallGoMode && !isWallGo3D && !winner && status !== 'ended' && status !== 'scoring' && (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setWallGoTiltX(DEFAULT_WALLGO_TILT_X);
+          setWallGoRotateZ(DEFAULT_WALLGO_ROTATE_Z);
+        }}
+        onPointerDown={(e) => e.stopPropagation()}
+        className="absolute top-2 right-2 z-[260] px-3 py-1.5 rounded-xl bg-slate-900/95 hover:bg-slate-800 border border-sky-300/70 text-sky-200 font-black text-xs uppercase tracking-wider shadow-[0_0_20px_rgba(0,0,0,0.85)] flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+        title="Switch to 3D view"
+      >
+        <span>🧊</span>
+        <span>3D</span>
       </button>
     )}
     <div 
@@ -1431,7 +1604,7 @@ const Board: React.FC<BoardProps> = ({
           setPanOffset({ x: 0, y: 0 });
         }
       }}
-      className={`relative p-0.5 shadow-[0_0_50px_rgba(0,0,0,0.7)] mx-auto select-none shrink-0 ${boardBgClass} ${className || ''} ${theme.startsWith('abalone') ? 'touch-none' : 'rounded-[1.5rem] border-[2px] border-[#fef08a]'} ${isWallGoMode || gameMode === 'hex' || gameMode === 'pente' || gameMode === 'baduk' ? 'touch-none' : ''} ${hasPanned || isPanning || isDraggingWallGo3D ? 'transition-none' : 'transition-all duration-300 ease-in-out'} ${isWallGoMode ? ((gameMode === 'corsa' && corsaAction === 'wall') || ((gameMode === 'dominio' || gameMode === 'amazons') && turnPhase === 'walling') ? 'cursor-pointer' : (isDraggingWallGo3D ? 'cursor-grabbing' : 'cursor-grab')) : ''}`} 
+      className={`relative p-0.5 shadow-[0_0_50px_rgba(0,0,0,0.7)] mx-auto select-none shrink-0 ${boardBgClass} ${className || ''} ${theme.startsWith('abalone') ? 'touch-none' : curlingMode ? 'rounded-[1.5rem] border-[2px] border-sky-300/80 shadow-[0_0_45px_rgba(56,189,248,0.22)]' : 'rounded-[1.5rem] border-[2px] border-[#fef08a]'} ${isWallGoMode || gameMode === 'hex' || gameMode === 'pente' || gameMode === 'baduk' ? 'touch-none' : ''} ${hasPanned || isPanning || isDraggingWallGo3D ? 'transition-none' : 'transition-all duration-300 ease-in-out'} ${isWallGoMode ? ((gameMode === 'corsa' && corsaAction === 'wall') || ((gameMode === 'dominio' || gameMode === 'amazons') && turnPhase === 'walling') ? 'cursor-pointer' : (isDraggingWallGo3D ? 'cursor-grabbing' : 'cursor-grab')) : ''}`} 
       style={{ 
         width: '100%',
         height: '100%',
@@ -1449,8 +1622,8 @@ const Board: React.FC<BoardProps> = ({
           <div
             className="absolute inset-0 rounded-[1.5rem] pointer-events-none"
             style={{
-              backgroundColor: '#1e293b',
-              border: '2px solid #ca8a04',
+              backgroundColor: curlingMode ? '#0f2d4a' : '#1e293b',
+              border: curlingMode ? '2px solid #38bdf8' : '2px solid #ca8a04',
               transform: 'translateZ(-7px)',
               boxShadow: 'inset 0 0 18px rgba(0,0,0,0.75)',
             }}
@@ -1458,10 +1631,12 @@ const Board: React.FC<BoardProps> = ({
           <div
             className="absolute inset-0 rounded-[1.5rem] pointer-events-none"
             style={{
-              backgroundColor: '#0f172a',
-              border: '2px solid #854d0e',
+              backgroundColor: curlingMode ? '#07182b' : '#0f172a',
+              border: curlingMode ? '2px solid #0369a1' : '2px solid #854d0e',
               transform: 'translateZ(-14px)',
-              boxShadow: '0 26px 45px rgba(0,0,0,0.88)',
+              boxShadow: curlingMode
+                ? '0 26px 48px rgba(2, 12, 27, 0.92)'
+                : '0 26px 45px rgba(0,0,0,0.88)',
             }}
           />
         </>
@@ -1495,6 +1670,97 @@ const Board: React.FC<BoardProps> = ({
             (shobuState?.passiveMove ? shobuState.passiveMove.boardColor === 'light' : currentPlayer?.id === 2);
           const hlTR = gameMode === 'shobu' && isActuallyUserTurn && !winner && 
             (shobuState?.passiveMove ? shobuState.passiveMove.boardColor === 'dark' : currentPlayer?.id === 2);
+
+          if (curlingMode) {
+            const renderCurlingSheet = (
+              posClass: string,
+              cornerClass: string,
+              isDarkSheet: boolean,
+              isHighlighted: boolean,
+              sheetId: string
+            ) => {
+              const iceBg = isDarkSheet
+                ? 'linear-gradient(150deg, #1b4d7e 0%, #123861 52%, #0c2747 100%)'
+                : 'linear-gradient(150deg, #f7fcff 0%, #e4f3fc 54%, #d3eaf9 100%)';
+              const scratchStroke = isDarkSheet ? 'rgba(224, 242, 254, 0.16)' : 'rgba(14, 116, 144, 0.14)';
+              const glintStroke = isDarkSheet ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.72)';
+              const lineStroke = isDarkSheet ? 'rgba(186, 230, 253, 0.28)' : 'rgba(30, 64, 175, 0.22)';
+              const outerRingFill = isDarkSheet ? 'rgba(56, 189, 248, 0.34)' : 'rgba(37, 99, 235, 0.30)';
+              const outerRingStroke = isDarkSheet ? 'rgba(186, 230, 253, 0.55)' : 'rgba(37, 99, 235, 0.52)';
+              const midRingFill = isDarkSheet ? 'rgba(224, 242, 254, 0.26)' : 'rgba(255, 255, 255, 0.85)';
+              const innerRingFill = isDarkSheet ? 'rgba(239, 68, 68, 0.42)' : 'rgba(220, 38, 38, 0.36)';
+              const innerRingStroke = isDarkSheet ? 'rgba(254, 202, 202, 0.45)' : 'rgba(220, 38, 38, 0.50)';
+              const buttonFill = isDarkSheet ? 'rgba(240, 249, 255, 0.75)' : 'rgba(255, 255, 255, 0.95)';
+              const baseShadow = isDarkSheet
+                ? isWallGo3D
+                  ? '0 5px 0 #071b33, 0 9px 18px rgba(0,0,0,0.65), inset 0 0 28px rgba(3, 15, 32, 0.55)'
+                  : 'inset 0 0 28px rgba(3, 15, 32, 0.55)'
+                : isWallGo3D
+                  ? '0 5px 0 #7aa6cc, 0 9px 18px rgba(0,0,0,0.55), inset 0 0 24px rgba(14, 116, 144, 0.14)'
+                  : 'inset 0 0 24px rgba(14, 116, 144, 0.14)';
+
+              return (
+                <div
+                  key={sheetId}
+                  className={`absolute ${posClass} w-[44.44%] h-[44.44%] border-[4px] ${cornerClass} overflow-hidden transition-all duration-300 ${
+                    isHighlighted
+                      ? 'border-amber-300 z-10 shadow-[0_0_20px_rgba(252,211,77,0.75)]'
+                      : isDarkSheet
+                        ? 'border-[#38bdf8]/65'
+                        : 'border-[#93c5fd]'
+                  }`}
+                  style={{
+                    backgroundImage: iceBg,
+                    boxShadow: isHighlighted
+                      ? '0 0 22px rgba(252, 211, 77, 0.7), inset 0 0 18px rgba(252, 211, 77, 0.25)'
+                      : baseShadow,
+                  }}
+                >
+                  {/* Decorative curling house & subtle skate scratches under the 4x4 grid (decoration only) */}
+                  <svg viewBox="0 0 100 100" className="absolute inset-0 w-full h-full pointer-events-none">
+                    {/* Subtle arena light sheen across the ice */}
+                    <defs>
+                      <linearGradient id={`ice-sheen-${sheetId}`} x1="0%" y1="0%" x2="100%" y2="100%">
+                        <stop offset="0%" stopColor={isDarkSheet ? 'rgba(186,230,253,0.16)' : 'rgba(255,255,255,0.65)'} />
+                        <stop offset="48%" stopColor="rgba(255,255,255,0.0)" />
+                        <stop offset="100%" stopColor={isDarkSheet ? 'rgba(125,211,252,0.08)' : 'rgba(147,197,253,0.18)'} />
+                      </linearGradient>
+                    </defs>
+                    <rect x="0" y="0" width="100" height="100" fill={`url(#ice-sheen-${sheetId})`} />
+
+                    {/* Subtle skate/pebble scratch curves */}
+                    <g fill="none" strokeLinecap="round">
+                      <path d="M 8 18 Q 34 26 62 12" stroke={scratchStroke} strokeWidth="0.7" />
+                      <path d="M 16 74 Q 48 64 88 80" stroke={scratchStroke} strokeWidth="0.8" />
+                      <path d="M 70 8 Q 84 38 76 72" stroke={scratchStroke} strokeWidth="0.6" />
+                      <path d="M 12 46 Q 28 54 22 88" stroke={scratchStroke} strokeWidth="0.65" />
+                      <path d="M 30 10 Q 52 44 86 30" stroke={glintStroke} strokeWidth="0.55" />
+                      <path d="M 20 88 Q 56 82 92 60" stroke={glintStroke} strokeWidth="0.55" />
+                    </g>
+
+                    {/* Curling center line & tee line */}
+                    <line x1="50" y1="2" x2="50" y2="98" stroke={lineStroke} strokeWidth="0.9" strokeDasharray="2.5 2" />
+                    <line x1="2" y1="50" x2="98" y2="50" stroke={lineStroke} strokeWidth="0.9" />
+
+                    {/* Decorative Curling House: concentric Blue, White, Red rings & Button */}
+                    <circle cx="50" cy="50" r="34" fill={outerRingFill} stroke={outerRingStroke} strokeWidth="1.2" />
+                    <circle cx="50" cy="50" r="23" fill={midRingFill} stroke={lineStroke} strokeWidth="0.8" />
+                    <circle cx="50" cy="50" r="13.5" fill={innerRingFill} stroke={innerRingStroke} strokeWidth="1" />
+                    <circle cx="50" cy="50" r="4.8" fill={buttonFill} stroke={outerRingStroke} strokeWidth="0.8" />
+                  </svg>
+                </div>
+              );
+            };
+
+            return (
+              <div className="absolute inset-0 pointer-events-none z-0">
+                {renderCurlingSheet('top-[0%] left-[0%]', 'rounded-tl-[2.2rem] rounded-tr-xl rounded-bl-xl rounded-br-xl', true, hlTL, 'tl')}
+                {renderCurlingSheet('top-[0%] right-[0%]', 'rounded-tr-[2.2rem] rounded-tl-xl rounded-bl-xl rounded-br-xl', false, hlTR, 'tr')}
+                {renderCurlingSheet('bottom-[0%] left-[0%]', 'rounded-bl-[2.2rem] rounded-tl-xl rounded-br-xl rounded-tr-xl', true, hlBL, 'bl')}
+                {renderCurlingSheet('bottom-[0%] right-[0%]', 'rounded-br-[2.2rem] rounded-tr-xl rounded-bl-xl rounded-tl-xl', false, hlBR, 'br')}
+              </div>
+            );
+          }
 
           return (
             <div className="absolute inset-0 pointer-events-none z-0">
@@ -1685,7 +1951,13 @@ const Board: React.FC<BoardProps> = ({
                   backgroundColor: color,
                   clipPath: (isHex && !theme.startsWith('abalone')) ? 'polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%)' : (theme.startsWith('abalone') ? 'circle(50% at 50% 50%)' : 'none'),
                   borderRadius: (isHex && !theme.startsWith('abalone')) ? '0' : (theme.startsWith('abalone') ? '50%' : '6px'),
-                  border: (theme.startsWith('abalone') || theme === 'pente' || theme.startsWith('baduk')) ? 'none' : (theme === 'shobu' ? '1px solid rgba(0,0,0,0.15)' : '1px solid rgba(255,255,255,0.08)')
+                  border: (theme.startsWith('abalone') || theme === 'pente' || theme.startsWith('baduk'))
+                    ? 'none'
+                    : curlingMode
+                      ? c < 4
+                        ? '1px solid rgba(186, 230, 253, 0.24)'
+                        : '1px solid rgba(15, 76, 129, 0.22)'
+                      : (theme === 'shobu' ? '1px solid rgba(0,0,0,0.15)' : '1px solid rgba(255,255,255,0.08)')
                 }}
               >
                 {gameMode === 'hex' && (() => {
@@ -1787,66 +2059,83 @@ const Board: React.FC<BoardProps> = ({
             className="absolute inset-0 pointer-events-none z-[15]"
             style={{ transform: isWallGo3D ? 'translateZ(3.5px)' : undefined }}
           >
-            <svg viewBox="0 0 100 100" className="w-full h-full drop-shadow-[0_8px_6px_rgba(0,0,0,0.8)]">
-              <defs>
-                <pattern id="rope-pattern" width="2" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(25)">
-                  <rect width="2" height="4" fill="#c4a45a" />
-                  <line x1="0" y1="0" x2="0" y2="4" stroke="#9a7b3c" strokeWidth="0.5" />
-                  <line x1="1" y1="0" x2="1" y2="4" stroke="#7a5e27" strokeWidth="0.8" />
-                </pattern>
-                <pattern id="knot-pattern" width="2" height="2" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-                  <rect width="2" height="2" fill="#c4a45a" />
-                  <line x1="0" y1="0" x2="0" y2="2" stroke="#7a5e27" strokeWidth="0.8" />
-                </pattern>
-                <filter id="rope-shadow" x="-50%" y="-50%" width="200%" height="200%">
-                  <feDropShadow dx="0" dy="1.5" stdDeviation="1" floodColor="black" floodOpacity="0.8" />
-                </filter>
-                <filter id="inner-shadow">
-                  <feOffset dx="0" dy="-0.6"/>
-                  <feGaussianBlur stdDeviation="0.4" result="offset-blur"/>
-                  <feComposite operator="out" in="SourceGraphic" in2="offset-blur" result="inverse"/>
-                  <feFlood floodColor="black" floodOpacity="0.7" result="color"/>
-                  <feComposite operator="in" in="color" in2="inverse" result="shadow"/>
-                  <feComposite operator="over" in="shadow" in2="SourceGraphic"/>
-                </filter>
-              </defs>
+            {curlingMode ? (
+              <svg viewBox="0 0 100 100" className="w-full h-full drop-shadow-[0_4px_6px_rgba(2,12,27,0.75)]">
+                <defs>
+                  <linearGradient id="curling-divider-bar" x1="0%" y1="0%" x2="0%" y2="100%">
+                    <stop offset="0%" stopColor="#e0f2fe" />
+                    <stop offset="45%" stopColor="#7dd3fc" />
+                    <stop offset="100%" stopColor="#0284c7" />
+                  </linearGradient>
+                </defs>
+                {/* Frosted rink center hog-line divider separating home halves */}
+                <rect x="3" y="48.2" width="94" height="3.6" rx="1.8" fill="url(#curling-divider-bar)" stroke="#0c4a6e" strokeWidth="0.45" />
+                <line x1="6" y1="50" x2="94" y2="50" stroke="#dc2626" strokeWidth="1.05" strokeLinecap="round" strokeDasharray="4 2.5" opacity="0.92" />
+                <circle cx="50" cy="50" r="2.6" fill="#f8fafc" stroke="#0284c7" strokeWidth="0.7" />
+                <circle cx="50" cy="50" r="1.15" fill="#dc2626" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 100 100" className="w-full h-full drop-shadow-[0_8px_6px_rgba(0,0,0,0.8)]">
+                <defs>
+                  <pattern id="rope-pattern" width="2" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(25)">
+                    <rect width="2" height="4" fill="#c4a45a" />
+                    <line x1="0" y1="0" x2="0" y2="4" stroke="#9a7b3c" strokeWidth="0.5" />
+                    <line x1="1" y1="0" x2="1" y2="4" stroke="#7a5e27" strokeWidth="0.8" />
+                  </pattern>
+                  <pattern id="knot-pattern" width="2" height="2" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                    <rect width="2" height="2" fill="#c4a45a" />
+                    <line x1="0" y1="0" x2="0" y2="2" stroke="#7a5e27" strokeWidth="0.8" />
+                  </pattern>
+                  <filter id="rope-shadow" x="-50%" y="-50%" width="200%" height="200%">
+                    <feDropShadow dx="0" dy="1.5" stdDeviation="1" floodColor="black" floodOpacity="0.8" />
+                  </filter>
+                  <filter id="inner-shadow">
+                    <feOffset dx="0" dy="-0.6"/>
+                    <feGaussianBlur stdDeviation="0.4" result="offset-blur"/>
+                    <feComposite operator="out" in="SourceGraphic" in2="offset-blur" result="inverse"/>
+                    <feFlood floodColor="black" floodOpacity="0.7" result="color"/>
+                    <feComposite operator="in" in="color" in2="inverse" result="shadow"/>
+                    <feComposite operator="over" in="shadow" in2="SourceGraphic"/>
+                  </filter>
+                </defs>
 
-              {/* Rope body - sags slightly in the middle */}
-              <path 
-                d="M 6,49.5 Q 50,54 94,49.5" 
-                fill="none" 
-                stroke="url(#rope-pattern)" 
-                strokeWidth="3.5" 
-                strokeLinecap="round"
-                filter="url(#inner-shadow)"
-              />
-              
-              {/* Left Knot */}
-              <ellipse cx="6" cy="49.5" rx="1.8" ry="3.5" fill="url(#knot-pattern)" stroke="#4a3814" strokeWidth="0.3" filter="url(#rope-shadow)" />
-              <ellipse cx="7.5" cy="49.5" rx="1.8" ry="3.2" fill="url(#knot-pattern)" stroke="#4a3814" strokeWidth="0.3" filter="url(#rope-shadow)" />
-              
-              {/* Fringes left */}
-              <path d="
-                M 5,47.5 Q 2,46.5 0.5,45.5 
-                M 5,48.5 Q 1,48 0,47.5 
-                M 5,49.5 Q 1,49.5 0,50 
-                M 5,50.5 Q 1,51 0.5,52.5
-                M 5.5,51.5 Q 2,52.5 1.5,54.5
-              " fill="none" stroke="url(#rope-pattern)" strokeWidth="0.5" strokeLinecap="round" filter="url(#rope-shadow)" />
+                {/* Rope body - sags slightly in the middle */}
+                <path 
+                  d="M 6,49.5 Q 50,54 94,49.5" 
+                  fill="none" 
+                  stroke="url(#rope-pattern)" 
+                  strokeWidth="3.5" 
+                  strokeLinecap="round"
+                  filter="url(#inner-shadow)"
+                />
+                
+                {/* Left Knot */}
+                <ellipse cx="6" cy="49.5" rx="1.8" ry="3.5" fill="url(#knot-pattern)" stroke="#4a3814" strokeWidth="0.3" filter="url(#rope-shadow)" />
+                <ellipse cx="7.5" cy="49.5" rx="1.8" ry="3.2" fill="url(#knot-pattern)" stroke="#4a3814" strokeWidth="0.3" filter="url(#rope-shadow)" />
+                
+                {/* Fringes left */}
+                <path d="
+                  M 5,47.5 Q 2,46.5 0.5,45.5 
+                  M 5,48.5 Q 1,48 0,47.5 
+                  M 5,49.5 Q 1,49.5 0,50 
+                  M 5,50.5 Q 1,51 0.5,52.5
+                  M 5.5,51.5 Q 2,52.5 1.5,54.5
+                " fill="none" stroke="url(#rope-pattern)" strokeWidth="0.5" strokeLinecap="round" filter="url(#rope-shadow)" />
 
-              {/* Right Knot */}
-              <ellipse cx="94" cy="49.5" rx="1.8" ry="3.5" fill="url(#knot-pattern)" stroke="#4a3814" strokeWidth="0.3" filter="url(#rope-shadow)" />
-              <ellipse cx="92.5" cy="49.5" rx="1.8" ry="3.2" fill="url(#knot-pattern)" stroke="#4a3814" strokeWidth="0.3" filter="url(#rope-shadow)" />
+                {/* Right Knot */}
+                <ellipse cx="94" cy="49.5" rx="1.8" ry="3.5" fill="url(#knot-pattern)" stroke="#4a3814" strokeWidth="0.3" filter="url(#rope-shadow)" />
+                <ellipse cx="92.5" cy="49.5" rx="1.8" ry="3.2" fill="url(#knot-pattern)" stroke="#4a3814" strokeWidth="0.3" filter="url(#rope-shadow)" />
 
-              {/* Fringes right */}
-              <path d="
-                M 95,47.5 Q 98,46.5 99.5,45.5 
-                M 95,48.5 Q 99,48 100,47.5 
-                M 95,49.5 Q 99,49.5 100,50 
-                M 95,50.5 Q 99,51 99.5,52.5
-                M 94.5,51.5 Q 98,52.5 98.5,54.5
-              " fill="none" stroke="url(#rope-pattern)" strokeWidth="0.5" strokeLinecap="round" filter="url(#rope-shadow)" />
-            </svg>
+                {/* Fringes right */}
+                <path d="
+                  M 95,47.5 Q 98,46.5 99.5,45.5 
+                  M 95,48.5 Q 99,48 100,47.5 
+                  M 95,49.5 Q 99,49.5 100,50 
+                  M 95,50.5 Q 99,51 99.5,52.5
+                  M 94.5,51.5 Q 98,52.5 98.5,54.5
+                " fill="none" stroke="url(#rope-pattern)" strokeWidth="0.5" strokeLinecap="round" filter="url(#rope-shadow)" />
+              </svg>
+            )}
           </div>
         )}
 
@@ -2246,6 +2535,7 @@ const Board: React.FC<BoardProps> = ({
             rollAngleDeg={rollTrack?.curRollDeg ?? 0}
             moveAngleBoardDeg={rollTrack?.moveAngleBoardDeg ?? 0}
             isRolling3D={rollTrack?.isRolling ?? false}
+            curlingMode={curlingMode}
           />
         )}))}
 
@@ -2294,13 +2584,28 @@ const Board: React.FC<BoardProps> = ({
               ...getPosStyle({r: m.r, c: m.c}),
               width: `${pieceWidthPerc}%`,
               height: `${pieceWidthPerc * boardRatio}%`,
-              backgroundImage: `radial-gradient(circle at 35% 35%, rgba(255,255,255,0.9) 0%, rgba(255,255,255,0.2) 20%, transparent 50%), radial-gradient(circle at 50% 50%, ${m.color} 0%, ${m.color} 70%, rgba(0,0,0,0.4) 100%)`,
-              backgroundColor: m.color,
-              boxShadow: `0 10px 20px rgba(0,0,0,0.5), 0 0 12px ${m.color}44, inset -2px -2px 6px rgba(0,0,0,0.4)`
+              backgroundImage: curlingMode
+                ? undefined
+                : `radial-gradient(circle at 35% 35%, rgba(255,255,255,0.9) 0%, rgba(255,255,255,0.2) 20%, transparent 50%), radial-gradient(circle at 50% 50%, ${m.color} 0%, ${m.color} 70%, rgba(0,0,0,0.4) 100%)`,
+              backgroundColor: curlingMode ? '#334155' : m.color,
+              boxShadow: curlingMode
+                ? `0 8px 16px rgba(0,0,0,0.55), inset 0 0 0 3px #cbd5e1`
+                : `0 10px 20px rgba(0,0,0,0.5), 0 0 12px ${m.color}44, inset -2px -2px 6px rgba(0,0,0,0.4)`
             }}
           >
-            <div className="absolute inset-0 rounded-full border border-white/30" />
-            <div className="absolute top-[12%] left-[12%] w-[25%] h-[25%] bg-white/30 rounded-full blur-[1px] pointer-events-none" />
+            {curlingMode ? (
+              <div
+                className="w-[64%] h-[64%] rounded-full border border-slate-900/70 flex items-center justify-center"
+                style={{ backgroundColor: m.color }}
+              >
+                <div className="w-[62%] h-[24%] rounded-full bg-white/85" />
+              </div>
+            ) : (
+              <>
+                <div className="absolute inset-0 rounded-full border border-white/30" />
+                <div className="absolute top-[12%] left-[12%] w-[25%] h-[25%] bg-white/30 rounded-full blur-[1px] pointer-events-none" />
+              </>
+            )}
           </div>
         )})}
 
@@ -2352,6 +2657,10 @@ const Board: React.FC<BoardProps> = ({
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" className="w-[60%] h-[60%] drop-shadow-md z-10 relative ml-1">
                   <path d="m13 17 5-5-5-5M6 17l5-5-5-5"/>
                 </svg>
+              </div>
+            ) : curlingMode ? (
+              <div className="w-[46%] h-[46%] rounded-full bg-cyan-400/30 border-2 border-slate-900/75 shadow-[0_0_12px_rgba(34,211,238,0.95)] flex items-center justify-center animate-pulse pointer-events-none">
+                <div className="w-[52%] h-[52%] rounded-full bg-cyan-300 border border-white shadow-sm" />
               </div>
             ) : (
               <div className="w-[20%] h-[20%] bg-blue-400 rounded-full border border-white shadow-[0_0_10px_#60a5fa] animate-pulse pointer-events-none" />

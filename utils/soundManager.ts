@@ -1106,4 +1106,102 @@ export class SoundManager {
       }
     }
   }
+
+  /** Curling stone gliding across pebbled ice (reuses existing SoundManager Web Audio context) */
+  static playIceSlide() {
+    this.resume();
+    const ctx = this.getCtx();
+    const now = ctx.currentTime;
+    const duration = 0.28;
+
+    // Filtered noise sweep for crisp pebbled-ice glide
+    const bufferSize = Math.floor(ctx.sampleRate * duration);
+    const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = noiseBuffer;
+
+    const bandpass = ctx.createBiquadFilter();
+    bandpass.type = 'bandpass';
+    bandpass.frequency.setValueAtTime(2400, now);
+    bandpass.frequency.exponentialRampToValueAtTime(1050, now + duration);
+    bandpass.Q.value = 1.8;
+
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.001, now);
+    noiseGain.gain.linearRampToValueAtTime(0.28, now + 0.035);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+    noise.connect(bandpass);
+    bandpass.connect(noiseGain);
+    noiseGain.connect(this.sfxGain!);
+    noise.start(now);
+    noise.stop(now + duration);
+
+    // Subtle heavy granite rumble over pebbled ice
+    const rumble = ctx.createOscillator();
+    const rumbleGain = ctx.createGain();
+    rumble.type = 'triangle';
+    rumble.frequency.setValueAtTime(115, now);
+    rumble.frequency.exponentialRampToValueAtTime(72, now + duration);
+    rumbleGain.gain.setValueAtTime(0.001, now);
+    rumbleGain.gain.linearRampToValueAtTime(0.11, now + 0.03);
+    rumbleGain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    rumble.connect(rumbleGain);
+    rumbleGain.connect(this.sfxGain!);
+    rumble.start(now);
+    rumble.stop(now + duration);
+  }
+
+  /** Crisp granite-on-granite clack when pushing a rival curling stone */
+  static playGraniteClack() {
+    this.resume();
+    const ctx = this.getCtx();
+    const now = ctx.currentTime;
+
+    // Dense mineral ping partials characteristic of curling granite impact
+    const partials: Array<[number, number, number]> = [
+      [1520, 0.24, 0.065],
+      [2840, 0.14, 0.045],
+      [680, 0.22, 0.055],
+    ];
+    partials.forEach(([freq, amp, dur]) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.78, now + dur);
+      g.gain.setValueAtTime(amp, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      osc.connect(g);
+      g.connect(this.sfxGain!);
+      osc.start(now);
+      osc.stop(now + dur);
+    });
+
+    // Tight granite impact transient click
+    const clickLen = Math.floor(ctx.sampleRate * 0.028);
+    const clickBuf = ctx.createBuffer(1, clickLen, ctx.sampleRate);
+    const ch = clickBuf.getChannelData(0);
+    for (let i = 0; i < clickLen; i++) {
+      ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (clickLen * 0.22));
+    }
+    const clickSrc = ctx.createBufferSource();
+    clickSrc.buffer = clickBuf;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 1200;
+    const clickGain = ctx.createGain();
+    clickGain.gain.setValueAtTime(0.45, now);
+    clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.028);
+    clickSrc.connect(hp);
+    hp.connect(clickGain);
+    clickGain.connect(this.sfxGain!);
+    clickSrc.start(now);
+    clickSrc.stop(now + 0.028);
+  }
 }
