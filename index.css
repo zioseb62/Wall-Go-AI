@@ -31,8 +31,15 @@
 :root {
   --bg-dark: #020617;
   --text-light: #f8fafc;
+  --android-status-inset-top: 0px;
   --android-nav-inset-bottom: 0px;
   --viewport-bottom-overlap: 0px;
+  --keyboard-bottom-inset: 0px;
+  --effective-top-inset: max(
+    env(safe-area-inset-top, 0px),
+    var(--safe-area-inset-top, 0px),
+    var(--android-status-inset-top, 0px)
+  );
   --effective-bottom-inset: max(
     env(safe-area-inset-bottom, 0px),
     var(--safe-area-inset-bottom, 0px),
@@ -67,7 +74,7 @@ body {
   overscroll-behavior: none;
   box-sizing: border-box;
   padding:
-    max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px))
+    var(--effective-top-inset)
     max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px))
     var(--effective-bottom-inset)
     max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));

@@ -918,8 +918,11 @@ useEffect(() => {
   const [profileSuggestion, setProfileSuggestion] = useState("");
   const [profileError, setProfileError] = useState<string | null>(null);
 
+  const prevProfileModalOpenRef = useRef(false);
+
   useEffect(() => {
-    if (isRegistrationOpen || isSettingsOpen) {
+    const isOpen = isRegistrationOpen || isSettingsOpen;
+    if (isOpen && !prevProfileModalOpenRef.current) {
       setTempUserName(userName === "Player" ? "" : userName);
       setTempUserLocation(userLocation);
       setTempUserComment(userComment);
@@ -928,7 +931,8 @@ useEffect(() => {
       setProfileState("idle");
       setProfileError(null);
     }
-  }, [isRegistrationOpen, isSettingsOpen, userName, userLocation]);
+    prevProfileModalOpenRef.current = isOpen;
+  }, [isRegistrationOpen, isSettingsOpen, userName, userLocation, userComment, userEmail, isTester]);
 
   const validateProfile = async (
     targetName: string, 
@@ -976,7 +980,12 @@ useEffect(() => {
 
     try {
       const q = query(collection(db, "devices"), where("userName", "==", trimmedName));
-      const snap = await getDocs(q);
+      const snap = await Promise.race([
+        getDocs(q),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("profile_check_timeout")), 5000)
+        ),
+      ]);
       
       let exactMatchFound = false;
       let differentLocationFound = false;
@@ -1029,10 +1038,10 @@ useEffect(() => {
       return true;
 
     } catch(e) {
-      console.error(e);
-      setProfileError(language === "it" ? "Errore durante la verifica del profilo." : "Error verifying profile.");
+      // Never block mobile users from saving their account locally if Firestore is slow/offline
+      console.warn("Profile online check skipped due to network/timeout:", e);
       setProfileState("idle");
-      return false;
+      return true;
     }
   };
 
@@ -1773,18 +1782,26 @@ useEffect(() => {
   };
 
   const handleSaveProfile = async (context: "registration" | "settings") => {
-      if (profileState === "confirm_existing") {
-         await saveConfirmedProfile(context);
+      if (profileState === "checking") {
          return;
       }
+      try {
+        if (profileState === "confirm_existing") {
+           await saveConfirmedProfile(context);
+           return;
+        }
 
-      if (profileState === "suggest_new") {
-         return;
-      }
+        if (profileState === "suggest_new") {
+           return;
+        }
 
-      const isValid = await validateProfile(tempUserName, tempUserLocation, context);
-      if (isValid) {
-         await saveConfirmedProfile(context);
+        const isValid = await validateProfile(tempUserName, tempUserLocation, context);
+        if (isValid) {
+           await saveConfirmedProfile(context);
+        }
+      } catch (e) {
+        console.error("Failed to save profile:", e);
+        setProfileState("idle");
       }
   };
 
@@ -2093,14 +2110,18 @@ useEffect(() => {
       try {
         const vv = window.visualViewport;
         let overlapPx = 0;
+        let keyboardPx = 0;
         if (vv) {
           const rawGap = Math.round(window.innerHeight - (vv.height + vv.offsetTop));
-          // Ignore large virtual keyboard gaps (>140px); capture bottom navigation bars / gesture toolbars
+          // Capture bottom navigation bars / gesture toolbars (<=140px) vs virtual keyboards (>140px)
           if (rawGap > 0 && rawGap <= 140) {
             overlapPx = rawGap;
+          } else if (rawGap > 140 && vv.height >= 260) {
+            keyboardPx = rawGap;
           }
         }
         document.documentElement.style.setProperty("--viewport-bottom-overlap", `${overlapPx}px`);
+        document.documentElement.style.setProperty("--keyboard-bottom-inset", `${keyboardPx}px`);
       } catch (e) {}
     };
     syncViewportBottomOverlap();
@@ -15686,10 +15707,23 @@ useEffect(() => {
       )}
 
       {isRegistrationOpen && (
-        <div className="fixed inset-0 z-[3000] bg-black/90 backdrop-blur-xl flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-slate-900 rounded-[2.5rem] p-6 flex flex-col animate-in zoom-in-95 duration-300 shadow-2xl border border-white/10">
-            <div className="flex flex-col items-center mb-6 text-center">
-              <h2 className="text-3xl font-black italic text-blue-400 uppercase tracking-tight mb-2">
+        <div
+          className="fixed inset-0 z-[3000] bg-black/90 backdrop-blur-xl flex items-center justify-center px-3 sm:px-4"
+          style={{
+            paddingTop: "max(2.25rem, calc(var(--effective-top-inset, 0px) + 0.75rem))",
+            paddingBottom:
+              "max(4.75rem, calc(var(--effective-bottom-inset, 0px) + 1.5rem), calc(var(--keyboard-bottom-inset, 0px) + 0.75rem))",
+          }}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSaveProfile("registration");
+            }}
+            className="w-full max-w-md max-h-full bg-slate-900 rounded-[2rem] sm:rounded-[2.5rem] flex flex-col overflow-hidden animate-in zoom-in-95 duration-300 shadow-2xl border border-white/10"
+          >
+            <div className="shrink-0 flex flex-col items-center px-5 pt-4 pb-2.5 text-center border-b border-white/5">
+              <h2 className="text-2xl sm:text-3xl font-black italic text-blue-400 uppercase tracking-tight mb-1">
                 {language === "it" ? "Benvenuto!" : "Welcome!"}
               </h2>
               <p className="text-xs text-slate-400 font-bold">
@@ -15698,8 +15732,12 @@ useEffect(() => {
                   : "To participate in global leaderboards, enter a username."}
               </p>
             </div>
-            <div className="space-y-4">
-              <div className="space-y-1.5">
+
+            <div
+              className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-3 space-y-3 custom-scrollbar"
+              style={{ WebkitOverflowScrolling: "touch" }}
+            >
+              <div className="space-y-1">
                 <label className="text-[10px] font-black text-slate-500 uppercase px-1 tracking-widest">
                   {language === "it"
                     ? "Nome Utente (Obbligatorio)"
@@ -15710,12 +15748,15 @@ useEffect(() => {
                   onChange={(e) => {
                      setTempUserName(e.target.value);
                      setProfileState("idle");
+                     setProfileError(null);
                   }}
+                  autoComplete="username"
+                  enterKeyHint="next"
                   placeholder={language === "it" ? "Il tuo nome" : "Your name"}
-                  className="w-full bg-slate-800 p-4 rounded-xl font-bold border border-white/10 outline-none text-white focus:border-blue-500 transition-colors"
+                  className="w-full bg-slate-800 p-3 sm:p-3.5 rounded-xl font-bold text-sm sm:text-base border border-white/10 outline-none text-white focus:border-blue-500 transition-colors"
                 />
               </div>
-              <div className="space-y-1.5">
+              <div className="space-y-1">
                 <label className="text-[10px] font-black text-slate-500 uppercase px-1 tracking-widest">
                   {language === "it"
                     ? "Paese/Nazione (Opzionale)"
@@ -15726,35 +15767,43 @@ useEffect(() => {
                   onChange={(e) => {
                      setTempUserLocation(e.target.value);
                      setProfileState("idle");
+                     setProfileError(null);
                   }}
+                  enterKeyHint="next"
                   placeholder={
                     language === "it"
                       ? "es. Bologna/Italia"
                       : "e.g. New York/USA"
                   }
-                  className="w-full bg-slate-800 p-4 rounded-xl font-bold border border-white/10 outline-none text-white focus:border-blue-500 transition-colors"
+                  className="w-full bg-slate-800 p-3 sm:p-3.5 rounded-xl font-bold text-sm sm:text-base border border-white/10 outline-none text-white focus:border-blue-500 transition-colors"
                 />
               </div>
 
-              <div className="space-y-1.5">
+              <div className="space-y-1">
                 <label className="text-[10px] font-black text-slate-500 uppercase px-1 tracking-widest">
                   {language === "it"
                     ? "Indirizzo Gmail (Opzionale per test)"
                     : "Gmail Address (Optional for testing)"}
                 </label>
                 <input
+                  type="email"
+                  inputMode="email"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  enterKeyHint="done"
                   value={tempUserEmail}
                   onChange={(e) => {
                      setTempUserEmail(e.target.value);
                      setProfileState("idle");
+                     setProfileError(null);
                   }}
                   placeholder={language === "it" ? "es. tuoindirizzo@gmail.com" : "e.g. youraddress@gmail.com"}
-                  className="w-full bg-slate-800 p-4 rounded-xl font-bold border border-white/10 outline-none text-white focus:border-blue-500 transition-colors"
+                  className="w-full bg-slate-800 p-3 sm:p-3.5 rounded-xl font-bold text-sm sm:text-base border border-white/10 outline-none text-white focus:border-blue-500 transition-colors"
                 />
               </div>
               {(tempUserName.toLowerCase().includes("@gmail.com") || tempUserEmail.toLowerCase().includes("@gmail.com")) && (
                 <>
-                  <div className="space-y-1.5">
+                  <div className="space-y-1">
                     <label className="text-[10px] font-black text-slate-500 uppercase px-1 tracking-widest">
                       {language === "it" ? "Lascia un commento" : "Leave a comment"}
                     </label>
@@ -15764,11 +15813,12 @@ useEffect(() => {
                          setTempUserComment(e.target.value);
                          setProfileState("idle");
                       }}
+                      enterKeyHint="done"
                       placeholder={language === "it" ? "Il tuo commento" : "Your comment"}
-                      className="w-full bg-slate-800 p-4 rounded-xl font-bold border border-white/10 outline-none text-white focus:border-blue-500 transition-colors"
+                      className="w-full bg-slate-800 p-3 sm:p-3.5 rounded-xl font-bold text-sm sm:text-base border border-white/10 outline-none text-white focus:border-blue-500 transition-colors"
                     />
                   </div>
-                  <div className="flex flex-col items-start gap-2 bg-slate-800 p-4 rounded-xl border border-white/10">
+                  <div className="flex flex-col items-start gap-1.5 bg-slate-800 p-3 sm:p-3.5 rounded-xl border border-white/10">
                     <div className="flex items-center gap-3">
                     <input
                       type="checkbox"
@@ -15778,7 +15828,7 @@ useEffect(() => {
                          setTempIsTester(e.target.checked);
                          setProfileState("idle");
                       }}
-                      className="w-5 h-5 accent-blue-500"
+                      className="w-5 h-5 shrink-0 accent-blue-500"
                     />
                     <label htmlFor="tester-checkbox-reg" className="text-sm font-bold text-slate-300 select-none">
                       {language === "it" ? "Voglio diventare un tester dell'app" : "I want to become an app tester"}
@@ -15793,38 +15843,42 @@ useEffect(() => {
                   </div>
                 </>
               )}
-              <div className="space-y-1.5">
+              <div className="space-y-1">
                 <label className="text-[10px] font-black text-slate-500 uppercase px-1 tracking-widest">
                   Lingua / Language
                 </label>
                 <div className="flex gap-2">
                   {(["it", "en", "fr", "de", "es"] as Language[]).map((l) => (
                     <button
+                      type="button"
                       key={l}
                       onClick={() => {
                         setLanguage(l);
                         localStorage.setItem("wallgo_lang", l);
                       }}
-                      className={`flex-1 py-3 rounded-xl font-bold uppercase transition-all ${language === l ? "bg-blue-600 shadow-lg" : "bg-slate-800"}`}
+                      className={`flex-1 py-2.5 rounded-xl font-bold uppercase transition-all ${language === l ? "bg-blue-600 shadow-lg" : "bg-slate-800"}`}
                     >
                       {l}
                     </button>
                   ))}
                 </div>
               </div>
+            </div>
 
+            <div className="shrink-0 px-5 pt-2.5 pb-4 border-t border-white/10 bg-slate-900/95 space-y-2">
               {profileError && (
-                <div className="text-red-400 text-sm font-bold text-center bg-red-900/30 py-2 rounded-lg border border-red-500/30">
+                <div className="text-red-400 text-xs sm:text-sm font-bold text-center bg-red-900/30 py-2 px-2 rounded-lg border border-red-500/30">
                   {profileError}
                 </div>
               )}
               
               {profileState === "suggest_new" && (
-                <div className="text-orange-400 text-sm font-bold text-center bg-orange-900/30 py-3 px-2 rounded-lg border border-orange-500/30">
+                <div className="text-orange-400 text-xs sm:text-sm font-bold text-center bg-orange-900/30 py-2.5 px-2 rounded-lg border border-orange-500/30">
                    {language === "it" ? "Questo nome è già in uso da un utente in un'altra nazione." : "This name is already in use by a user in another nation."}
                    <br/>
                    {language === "it" ? "Ti suggeriamo: " : "We suggest: "}
                    <button 
+                     type="button"
                      onClick={() => {
                        setTempUserName(profileSuggestion);
                        setProfileState("idle");
@@ -15837,56 +15891,71 @@ useEffect(() => {
               )}
               
               {profileState === "confirm_existing" && (
-                <div className="text-blue-400 text-sm font-bold text-center bg-blue-900/30 py-3 px-2 rounded-lg border border-blue-500/30">
+                <div className="text-blue-400 text-xs sm:text-sm font-bold text-center bg-blue-900/30 py-2.5 px-2 rounded-lg border border-blue-500/30">
                    {language === "it" ? "Questa combinazione di Nome e Nazione è già registrata. Clicca di nuovo per confermare e collegare questo dispositivo al profilo esistente." : "This Name and Nation combination is already registered. Click again to confirm and link this device to the existing profile."}
                 </div>
               )}
 
               <button
-                onClick={() => handleSaveProfile("registration")}
+                type="submit"
                 disabled={profileState === "checking"}
-                className={`w-full py-4 mt-4 rounded-xl font-black text-lg uppercase tracking-wider shadow-lg active:scale-95 transition-all ${profileState === "confirm_existing" ? "bg-green-600 hover:bg-green-500 shadow-green-500/20" : "bg-blue-600 hover:bg-blue-500 shadow-blue-500/20"} ${profileState === "checking" ? "opacity-50 cursor-not-allowed" : ""}`}
+                className={`w-full py-3.5 sm:py-4 rounded-xl font-black text-base sm:text-lg uppercase tracking-wider shadow-lg active:scale-95 transition-all ${profileState === "confirm_existing" ? "bg-green-600 hover:bg-green-500 shadow-green-500/20" : "bg-blue-600 hover:bg-blue-500 shadow-blue-500/20"} ${profileState === "checking" ? "opacity-50 cursor-not-allowed" : ""}`}
               >
                 {profileState === "checking" ? "..." : (profileState === "confirm_existing" ? (language === "it" ? "Conferma Profilo" : "Confirm Profile") : (language === "it" ? "Inizia a Giocare" : "Start Playing"))}
               </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
 
       {isSettingsOpen && (
-        <div className="fixed inset-0 z-[2000] bg-black/85 backdrop-blur-md flex items-center justify-center p-2">
-          <div className="w-full max-w-xl bg-slate-900 rounded-[2.5rem] p-5 flex flex-col max-h-[95vh] animate-in slide-in-from-bottom duration-300 shadow-2xl overflow-y-auto">
-            <div className="flex justify-between items-center mb-5">
-              <h2 className="text-2xl font-black italic text-blue-400 uppercase tracking-tight">
-                {t.settings}
-              </h2>
-              <button
-                onClick={() => setIsSettingsOpen(false)}
-                className="w-8 h-8 bg-slate-800 rounded-full font-black text-white"
-              >
-                ✕
-              </button>
+        <div
+          className="fixed inset-0 z-[2000] bg-black/85 backdrop-blur-md flex items-center justify-center px-2.5 sm:px-4"
+          style={{
+            paddingTop: "max(2.25rem, calc(var(--effective-top-inset, 0px) + 0.75rem))",
+            paddingBottom:
+              "max(4.75rem, calc(var(--effective-bottom-inset, 0px) + 1.5rem), calc(var(--keyboard-bottom-inset, 0px) + 0.75rem))",
+          }}
+        >
+          <div className="w-full max-w-xl max-h-full bg-slate-900 rounded-[2rem] sm:rounded-[2.5rem] flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-300 shadow-2xl border border-white/10">
+            <div className="shrink-0 px-5 pt-4 pb-3 border-b border-white/5">
+              <div className="flex justify-between items-center mb-3 sm:mb-4">
+                <h2 className="text-xl sm:text-2xl font-black italic text-blue-400 uppercase tracking-tight">
+                  {t.settings}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setIsSettingsOpen(false)}
+                  className="w-8 h-8 bg-slate-800 rounded-full font-black text-white"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSettingsTab("general")}
+                  className={`flex-1 py-2.5 rounded-xl font-black text-xs uppercase tracking-wider transition-colors ${settingsTab === "general" ? "bg-blue-600 text-white" : "bg-slate-800 text-slate-400"}`}
+                >
+                  {language === "it" ? "Generali" : "General"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettingsTab("account")}
+                  className={`flex-1 py-2.5 rounded-xl font-black text-xs uppercase tracking-wider transition-colors ${settingsTab === "account" ? "bg-blue-600 text-white" : "bg-slate-800 text-slate-400"}`}
+                >
+                  Account
+                </button>
+              </div>
             </div>
 
-            <div className="flex gap-2 mb-3 sm:mb-5">
-              <button
-                onClick={() => setSettingsTab("general")}
-                className={`flex-1 py-2.5 rounded-xl font-black text-xs uppercase tracking-wider transition-colors ${settingsTab === "general" ? "bg-blue-600 text-white" : "bg-slate-800 text-slate-400"}`}
-              >
-                {language === "it" ? "Generali" : "General"}
-              </button>
-              <button
-                onClick={() => setSettingsTab("account")}
-                className={`flex-1 py-2.5 rounded-xl font-black text-xs uppercase tracking-wider transition-colors ${settingsTab === "account" ? "bg-blue-600 text-white" : "bg-slate-800 text-slate-400"}`}
-              >
-                Account
-              </button>
-            </div>
-
-            <div className="space-y-3 sm:space-y-5">
+            <div
+              className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-3 space-y-3 sm:space-y-5 custom-scrollbar"
+              style={{ WebkitOverflowScrolling: "touch" }}
+            >
               {settingsTab === "account" && (
-                <div className="p-3 sm:p-4 bg-slate-800/40 rounded-2xl sm:rounded-[1.5rem] border border-white/5 space-y-2 sm:space-y-4 animate-in fade-in duration-200">
+                <div className="p-3 sm:p-4 bg-slate-800/40 rounded-2xl sm:rounded-[1.5rem] border border-white/5 space-y-2.5 sm:space-y-4 animate-in fade-in duration-200">
                   <div className="hidden sm:flex justify-between items-center">
                     <span className="text-[10px] font-black text-blue-400 uppercase tracking-widest">
                       Account
@@ -15901,8 +15970,11 @@ useEffect(() => {
                       onChange={(e) => {
                         setTempUserName(e.target.value);
                         setProfileState("idle");
+                        setProfileError(null);
                       }}
-                      className="w-full bg-slate-800 p-2 sm:p-3.5 rounded-xl font-bold text-sm sm:text-base border border-white/5 outline-none text-white focus:border-blue-500"
+                      autoComplete="username"
+                      enterKeyHint="next"
+                      className="w-full bg-slate-800 p-2.5 sm:p-3.5 rounded-xl font-bold text-sm sm:text-base border border-white/5 outline-none text-white focus:border-blue-500"
                     />
                   </div>
 
@@ -15911,17 +15983,23 @@ useEffect(() => {
                       {language === "it" ? "Indirizzo Gmail (Opzionale)" : "Gmail Address (Optional)"}
                     </label>
                     <input
+                      type="email"
+                      inputMode="email"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      enterKeyHint="next"
                       value={tempUserEmail}
                       onChange={(e) => {
                         setTempUserEmail(e.target.value);
                         setProfileState("idle");
+                        setProfileError(null);
                       }}
                       placeholder={language === "it" ? "es. tuoindirizzo@gmail.com" : "e.g. youraddress@gmail.com"}
-                      className="w-full bg-slate-800 p-2 sm:p-3.5 rounded-xl font-bold text-sm sm:text-base border border-white/5 outline-none text-white focus:border-blue-500"
+                      className="w-full bg-slate-800 p-2.5 sm:p-3.5 rounded-xl font-bold text-sm sm:text-base border border-white/5 outline-none text-white focus:border-blue-500"
                     />
                   </div>
                   {(tempUserName.toLowerCase().includes("@gmail.com") || tempUserEmail.toLowerCase().includes("@gmail.com")) && (
-                    <div className="flex flex-col items-start gap-1 sm:gap-2 bg-slate-800 p-2 sm:p-3.5 rounded-xl border border-white/5">
+                    <div className="flex flex-col items-start gap-1 sm:gap-2 bg-slate-800 p-2.5 sm:p-3.5 rounded-xl border border-white/5">
                     <div className="flex items-center gap-3">
                       <input
                         type="checkbox"
@@ -15931,7 +16009,7 @@ useEffect(() => {
                            setTempIsTester(e.target.checked);
                            setProfileState("idle");
                         }}
-                        className="w-5 h-5 accent-blue-500"
+                        className="w-5 h-5 shrink-0 accent-blue-500"
                       />
                       <label htmlFor="tester-checkbox-set" className="text-sm font-bold text-slate-300 select-none">
                         {language === "it" ? "Voglio diventare un tester dell'app" : "I want to become an app tester"}
@@ -15956,13 +16034,15 @@ useEffect(() => {
                       onChange={(e) => {
                         setTempUserLocation(e.target.value);
                         setProfileState("idle");
+                        setProfileError(null);
                       }}
+                      enterKeyHint="next"
                       placeholder={
                         language === "it"
                           ? "es. Bologna/Italia"
                           : "e.g. New York/USA"
                       }
-                      className="w-full bg-slate-800 p-2 sm:p-3.5 rounded-xl font-bold text-sm sm:text-base border border-white/5 outline-none text-white focus:border-blue-500"
+                      className="w-full bg-slate-800 p-2.5 sm:p-3.5 rounded-xl font-bold text-sm sm:text-base border border-white/5 outline-none text-white focus:border-blue-500"
                     />
                   </div>
                   <div className="space-y-0.5 sm:space-y-1.5">
@@ -15975,8 +16055,9 @@ useEffect(() => {
                         setTempUserComment(e.target.value);
                         setProfileState("idle");
                       }}
+                      enterKeyHint="done"
                       placeholder={language === "it" ? "Il tuo commento" : "Your comment"}
-                      className="w-full bg-slate-800 p-2 sm:p-3.5 rounded-xl font-bold text-sm sm:text-base border border-white/5 outline-none text-white focus:border-blue-500"
+                      className="w-full bg-slate-800 p-2.5 sm:p-3.5 rounded-xl font-bold text-sm sm:text-base border border-white/5 outline-none text-white focus:border-blue-500"
                     />
                   </div>
                   <div className="space-y-0.5 sm:space-y-1.5">
@@ -15990,7 +16071,7 @@ useEffect(() => {
                           setLanguage(e.target.value as Language);
                           localStorage.setItem("wallgo_lang", e.target.value);
                         }}
-                        className="w-full bg-slate-800 p-2 sm:p-3.5 rounded-xl font-bold text-sm sm:text-base appearance-none outline-none text-white border border-white/5"
+                        className="w-full bg-slate-800 p-2.5 sm:p-3.5 rounded-xl font-bold text-sm sm:text-base appearance-none outline-none text-white border border-white/5"
                       >
                         {(["it", "en", "fr", "de", "es"] as Language[]).map(
                           (l) => (
@@ -16005,45 +16086,6 @@ useEffect(() => {
                       </div>
                     </div>
                   </div>
-                  
-                  {profileError && (
-                    <div className="text-red-400 text-sm font-bold text-center bg-red-900/30 py-2 rounded-lg border border-red-500/30">
-                      {profileError}
-                    </div>
-                  )}
-                  
-                  {profileState === "suggest_new" && (
-                    <div className="text-orange-400 text-sm font-bold text-center bg-orange-900/30 py-3 px-2 rounded-lg border border-orange-500/30">
-                       {language === "it" ? "Questo nome è già in uso da un utente in un'altra nazione." : "This name is already in use by a user in another nation."}
-                       <br/>
-                       {language === "it" ? "Ti suggeriamo: " : "We suggest: "}
-                       <button 
-                         onClick={() => {
-                           setTempUserName(profileSuggestion);
-                           setProfileState("idle");
-                         }} 
-                         className="ml-2 bg-orange-500/20 px-3 py-1 rounded text-orange-300 active:scale-95"
-                       >
-                         {profileSuggestion}
-                       </button>
-                    </div>
-                  )}
-                  
-                  {profileState === "confirm_existing" && (
-                    <div className="text-blue-400 text-sm font-bold text-center bg-blue-900/30 py-3 px-2 rounded-lg border border-blue-500/30">
-                       {language === "it" ? "Questa combinazione di Nome e Nazione è già registrata. Clicca di nuovo per confermare e collegare questo dispositivo al profilo esistente." : "This Name and Nation combination is already registered. Click again to confirm and link this device to the existing profile."}
-                    </div>
-                  )}
-
-                  {(tempUserName !== userName || tempUserLocation !== userLocation || tempUserComment !== userComment || tempUserEmail !== userEmail || tempIsTester !== isTester || profileState !== "idle") && (
-                     <button
-                       onClick={() => handleSaveProfile("settings")}
-                       disabled={profileState === "checking"}
-                       className={`w-full py-3 rounded-xl font-black text-sm uppercase tracking-wider transition-all shadow-lg active:scale-95 ${profileState === "confirm_existing" ? "bg-green-600 hover:bg-green-500 shadow-green-500/20" : "bg-blue-600 hover:bg-blue-500 shadow-blue-500/20"} ${profileState === "checking" ? "opacity-50 cursor-not-allowed" : ""}`}
-                     >
-                        {profileState === "checking" ? "..." : (profileState === "confirm_existing" ? (language === "it" ? "Conferma Profilo" : "Confirm Profile") : (language === "it" ? "Salva Profilo" : "Save Profile"))}
-                     </button>
-                  )}
                 </div>
               )}
 
@@ -16695,13 +16737,63 @@ useEffect(() => {
                 </div>
               )}
             </div>
+
+            {settingsTab === "account" && (
+              <div className="shrink-0 px-5 pt-2.5 pb-4 border-t border-white/10 bg-slate-900/95 space-y-2">
+                {profileError && (
+                  <div className="text-red-400 text-xs sm:text-sm font-bold text-center bg-red-900/30 py-2 px-2 rounded-lg border border-red-500/30">
+                    {profileError}
+                  </div>
+                )}
+
+                {profileState === "suggest_new" && (
+                  <div className="text-orange-400 text-xs sm:text-sm font-bold text-center bg-orange-900/30 py-2.5 px-2 rounded-lg border border-orange-500/30">
+                     {language === "it" ? "Questo nome è già in uso da un utente in un'altra nazione." : "This name is already in use by a user in another nation."}
+                     <br/>
+                     {language === "it" ? "Ti suggeriamo: " : "We suggest: "}
+                     <button 
+                       type="button"
+                       onClick={() => {
+                         setTempUserName(profileSuggestion);
+                         setProfileState("idle");
+                       }} 
+                       className="ml-2 bg-orange-500/20 px-3 py-1 rounded text-orange-300 active:scale-95"
+                     >
+                       {profileSuggestion}
+                     </button>
+                  </div>
+                )}
+
+                {profileState === "confirm_existing" && (
+                  <div className="text-blue-400 text-xs sm:text-sm font-bold text-center bg-blue-900/30 py-2.5 px-2 rounded-lg border border-blue-500/30">
+                     {language === "it" ? "Questa combinazione di Nome e Nazione è già registrata. Clicca di nuovo per confermare e collegare questo dispositivo al profilo esistente." : "This Name and Nation combination is already registered. Click again to confirm and link this device to the existing profile."}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => handleSaveProfile("settings")}
+                  disabled={profileState === "checking"}
+                  className={`w-full py-3.5 rounded-xl font-black text-sm sm:text-base uppercase tracking-wider transition-all shadow-lg active:scale-95 ${profileState === "confirm_existing" ? "bg-green-600 hover:bg-green-500 shadow-green-500/20" : "bg-blue-600 hover:bg-blue-500 shadow-blue-500/20"} ${profileState === "checking" ? "opacity-50 cursor-not-allowed" : ""}`}
+                >
+                  {profileState === "checking" ? "..." : (profileState === "confirm_existing" ? (language === "it" ? "Conferma Profilo" : "Confirm Profile") : (language === "it" ? "Salva Profilo" : "Save Profile"))}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
 
       {isAppSettingsOpen && (
-        <div className="fixed inset-0 z-[2000] bg-black/85 backdrop-blur-md flex items-center justify-center p-2">
-          <div className="w-full max-w-xl bg-slate-900 rounded-[2.5rem] p-5 flex flex-col max-h-[95vh] animate-in slide-in-from-bottom duration-300 shadow-2xl overflow-y-auto border border-white/10">
+        <div
+          className="fixed inset-0 z-[2000] bg-black/85 backdrop-blur-md flex items-center justify-center px-2.5 sm:px-4"
+          style={{
+            paddingTop: "max(2.25rem, calc(var(--effective-top-inset, 0px) + 0.75rem))",
+            paddingBottom:
+              "max(4.75rem, calc(var(--effective-bottom-inset, 0px) + 1.5rem), calc(var(--keyboard-bottom-inset, 0px) + 0.75rem))",
+          }}
+        >
+          <div className="w-full max-w-xl max-h-full bg-slate-900 rounded-[2rem] sm:rounded-[2.5rem] p-5 flex flex-col animate-in slide-in-from-bottom duration-300 shadow-2xl overflow-y-auto overscroll-contain custom-scrollbar border border-white/10">
             <div className="flex justify-between items-center mb-5">
               <h2 className="text-2xl font-black italic text-blue-400 uppercase tracking-tight">
                 {t.settings}

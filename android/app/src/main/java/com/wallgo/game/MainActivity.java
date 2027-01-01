@@ -16,6 +16,7 @@ import java.io.File;
 
 public class MainActivity extends BridgeActivity {
   private int lastInjectedNavBottomDp = -1;
+  private int lastInjectedStatusTopDp = -1;
   private ViewTreeObserver.OnGlobalLayoutListener navInsetLayoutListener;
 
   @Override
@@ -56,7 +57,8 @@ public class MainActivity extends BridgeActivity {
       if (decorView == null) return;
       navInsetLayoutListener = () -> syncAndroidNavigationInsets(false);
       decorView.getViewTreeObserver().addOnGlobalLayoutListener(navInsetLayoutListener);
-      decorView.postDelayed(() -> syncAndroidNavigationInsets(true), 350);
+      decorView.postDelayed(() -> syncAndroidNavigationInsets(true), 150);
+      decorView.postDelayed(() -> syncAndroidNavigationInsets(true), 500);
       decorView.postDelayed(() -> syncAndroidNavigationInsets(true), 1200);
     } catch (Exception ignored) {
     }
@@ -72,26 +74,44 @@ public class MainActivity extends BridgeActivity {
       if (rootInsets == null) return;
 
       boolean imeVisible = rootInsets.isVisible(WindowInsetsCompat.Type.ime());
+      Insets sysInsets = rootInsets.getInsets(WindowInsetsCompat.Type.systemBars());
       Insets navInsets = rootInsets.getInsets(WindowInsetsCompat.Type.navigationBars());
+      Insets gestInsets = rootInsets.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures());
       Insets cutoutInsets = rootInsets.getInsets(WindowInsetsCompat.Type.displayCutout());
-      int systemBottomPx = imeVisible ? 0 : Math.max(navInsets.bottom, cutoutInsets.bottom);
+
+      int systemBottomPx = imeVisible
+          ? 0
+          : Math.max(
+              Math.max(sysInsets.bottom, navInsets.bottom),
+              Math.max(gestInsets.bottom, cutoutInsets.bottom));
+      int systemTopPx = Math.max(sysInsets.top, cutoutInsets.top);
 
       WebView webView = this.bridge.getWebView();
       int parentBottomPadPx = 0;
+      int parentTopPadPx = 0;
       if (webView.getParent() instanceof ViewGroup) {
-        parentBottomPadPx = ((ViewGroup) webView.getParent()).getPaddingBottom();
+        ViewGroup parent = (ViewGroup) webView.getParent();
+        parentBottomPadPx = parent.getPaddingBottom();
+        parentTopPadPx = parent.getPaddingTop();
       }
 
-      int uncoveredPx = Math.max(0, systemBottomPx - parentBottomPadPx);
+      int uncoveredBottomPx = Math.max(0, systemBottomPx - parentBottomPadPx);
+      int uncoveredTopPx = Math.max(0, systemTopPx - parentTopPadPx);
       float density = getResources().getDisplayMetrics().density;
-      int bottomDp = density > 0f ? (int) Math.ceil(uncoveredPx / density) : 0;
+      int bottomDp = density > 0f ? (int) Math.ceil(uncoveredBottomPx / density) : 0;
+      int topDp = density > 0f ? (int) Math.ceil(uncoveredTopPx / density) : 0;
 
-      if (!force && bottomDp == lastInjectedNavBottomDp) return;
+      if (!force && bottomDp == lastInjectedNavBottomDp && topDp == lastInjectedStatusTopDp) return;
       lastInjectedNavBottomDp = bottomDp;
+      lastInjectedStatusTopDp = topDp;
 
       final String js =
-          "try{document.documentElement.style.setProperty('--android-nav-inset-bottom','"
+          "try{var s=document.documentElement.style;"
+              + "s.setProperty('--android-nav-inset-bottom','"
               + bottomDp
+              + "px');"
+              + "s.setProperty('--android-status-inset-top','"
+              + topDp
               + "px');}catch(e){}";
       webView.post(() -> {
         try {
